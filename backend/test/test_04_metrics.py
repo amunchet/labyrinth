@@ -426,8 +426,16 @@ def test_read_metrics_closed_ports_history_reads_open_ports(setup):
             },
         }
     )
-    for service in ("open_ports", "closed_ports"):
-        a = unwrap(serve.read_metrics)("10.9.9.7", service, 10)
-        assert a[1] == 200
-        b = json.loads(a[0])
-        assert [x["name"] for x in b] == ["open_ports"]
+    hosts = serve.db["labyrinth"]["hosts"]
+    hosts.delete_many({"mac": "10.9.9.7"})
+    hosts.insert_one(
+        {"ip": "10.9.9.7", "mac": "10.9.9.7", "host": "ports-host", "open_ports": [22]}
+    )
+    try:
+        for service in ("open_ports", "closed_ports"):
+            a = unwrap(serve.read_metrics)("10.9.9.7", service, 10)
+            assert a[1] == 200
+            b = json.loads(a[0])
+            assert [x["name"] for x in b] == ["open_ports"]
+    finally:
+        hosts.delete_many({"mac": "10.9.9.7"})
