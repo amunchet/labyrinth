@@ -82,6 +82,36 @@
         />
       </b-col>
     </b-row>
+    <b-row>
+      <b-col>Scan Rate Limit</b-col>
+      <b-col>
+        <b-input
+          type="number"
+          min="1"
+          v-model.number="subnet.scan_max_rate"
+          placeholder="No limit"
+        />
+        <small class="text-muted">
+          Most port-scan probes per second. Set one for subnets behind a slow
+          link such as a VPN, which a full-speed scan floods.
+        </small>
+      </b-col>
+    </b-row>
+    <b-row>
+      <b-col>Ports to Scan</b-col>
+      <b-col>
+        <b-input
+          type="number"
+          min="1"
+          max="65535"
+          v-model.number="subnet.scan_top_ports"
+          placeholder="All 65535"
+        />
+        <small class="text-muted">
+          Scan only this many of the most common ports. Blank scans every port.
+        </small>
+      </b-col>
+    </b-row>
     <hr />
 
     <h6>Origin</h6>

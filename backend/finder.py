@@ -6,6 +6,7 @@ import collections
 import time
 import json
 import os
+import shlex
 import signal
 import subprocess
 import threading
@@ -100,6 +101,8 @@ PORT_SCAN_ARGUMENTS = os.environ.get(
 # How long the ping sweep is allowed to take before we give up on the subnet
 PING_TIMEOUT_SECONDS = _int_from_env("FINDER_PING_TIMEOUT_SECONDS", 900)
 
+ALL_PORTS = 65535
+
 # The per-subnet scan log in Redis is display-only - cap it and let it expire
 OUTPUT_MAX_BYTES = _int_from_env("FINDER_OUTPUT_MAX_BYTES", 250000)
 OUTPUT_TTL_SECONDS = _int_from_env("FINDER_OUTPUT_TTL_SECONDS", 86400)
@@ -144,7 +147,57 @@ def parse_ping_results(ping_output) -> List[str]:
     return arr
 
 
-def scan(subnet: str, callback_fn, verbose=False) -> List:  # pragma: no cover
+def _positive_int(value, maximum=None):
+    """`value` as a whole number from 1 to `maximum`, else None"""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 1:
+        return None
+    return min(number, maximum) if maximum else number
+
+
+def port_scan_arguments(subnet_doc, base=PORT_SCAN_ARGUMENTS) -> str:
+    """
+    The nmap port-scan arguments for one subnet, with its own limits applied.
+
+    At -T4 nmap has no fixed rate: it sends faster until probes are lost,
+    then backs off and speeds up again.  On a LAN that is harmless, but it
+    holds a slow link such as a site-to-site VPN at the point of loss for the
+    whole scan, and every probe is a new firewall state at both ends.  So a
+    subnet document may set:
+        - `scan_max_rate`: most probes per second (`--max-rate`)
+        - `scan_top_ports`: scan nmap's N most common ports instead of all
+    Blank, zero or invalid values keep the default.
+    """
+    doc = subnet_doc if isinstance(subnet_doc, dict) else {}
+    args = shlex.split(base)
+
+    top_ports = _positive_int(doc.get("scan_top_ports"), ALL_PORTS)
+    if top_ports:
+        kept = []
+        skip_value = False
+        for arg in args:
+            if skip_value:
+                skip_value = False
+            elif arg in ("-p", "--top-ports"):
+                skip_value = True
+            elif not arg.startswith(("-p", "--top-ports=")):
+                kept.append(arg)
+        args = kept + ["--top-ports", str(top_ports)]
+
+    max_rate = _positive_int(doc.get("scan_max_rate"))
+    if max_rate:
+        # nmap takes the last --max-rate it is given
+        args += ["--max-rate", str(max_rate)]
+
+    return shlex.join(args)
+
+
+def scan(
+    subnet: str, callback_fn, verbose=False, arguments=PORT_SCAN_ARGUMENTS
+) -> List:  # pragma: no cover
     """Scans a given subnet"""
     search = subnet
     if len(subnet.split(".")) == 3:
@@ -173,7 +226,7 @@ def scan(subnet: str, callback_fn, verbose=False) -> List:  # pragma: no cover
     scanner = ps()
     results = []
 
-    for line in scanner.scan(hosts=" ".join(arr), arguments=PORT_SCAN_ARGUMENTS):
+    for line in scanner.scan(hosts=" ".join(arr), arguments=arguments):
         if verbose:
             callback_fn(str(line))
 
@@ -645,6 +698,7 @@ def main(loop=True, stop_event=None):  # pragma: no cover
             Scans a subnet.  Returns True if it did, False if it was skipped.
             """
             # Check do_not_scan flag on the subnet document
+            subnet_data = {}
             try:
                 subnet_data = json.loads(unwrap(list_subnet)(subnet)[0])
                 if isinstance(subnet_data, dict) and subnet_data.get(
@@ -672,8 +726,14 @@ def main(loop=True, stop_event=None):  # pragma: no cover
 
             try:
                 rclient.delete("output-{}".format(subnet))
-                update_redis("\nStarting {}".format(subnet), subnet)
-                results = scan(subnet, lambda x: update_redis(x, subnet))
+                arguments = port_scan_arguments(subnet_data)
+                update_redis(
+                    "\nStarting {}\nPort scan: nmap {}\n".format(subnet, arguments),
+                    subnet,
+                )
+                results = scan(
+                    subnet, lambda x: update_redis(x, subnet), arguments=arguments
+                )
 
                 scanned = [
                     host

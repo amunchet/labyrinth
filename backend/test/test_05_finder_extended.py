@@ -636,6 +636,52 @@ class TestScanArguments:
         assert finder.PING_TIMEOUT_SECONDS > 0
 
 
+class TestSubnetScanLimits:
+    """A subnet behind a slow link can cap the scan's rate and port count."""
+
+    def test_no_limits_keeps_the_default(self):
+        assert finder.port_scan_arguments({}) == finder.PORT_SCAN_ARGUMENTS
+        assert finder.port_scan_arguments(None) == finder.PORT_SCAN_ARGUMENTS
+
+    def test_rate_limit_is_appended(self):
+        args = finder.port_scan_arguments({"scan_max_rate": 100}).split()
+        assert args[-2:] == ["--max-rate", "100"]
+        assert "-p-" in args and "--host-timeout" in args
+
+    def test_top_ports_replace_every_port(self):
+        args = finder.port_scan_arguments({"scan_top_ports": "1000"}).split()
+        assert "-p-" not in args
+        assert args[-2:] == ["--top-ports", "1000"]
+        # The scan keeps its other bounds
+        assert "--max-retries" in args and "--host-timeout" in args
+        assert "-Pn" in args and "-PU0" in args
+
+    def test_both_limits(self):
+        args = finder.port_scan_arguments(
+            {"scan_max_rate": "50", "scan_top_ports": 200}
+        ).split()
+        assert args[-4:] == ["--top-ports", "200", "--max-rate", "50"]
+
+    def test_any_custom_port_selection_is_replaced(self):
+        for base in (
+            "-sT -p 1-1024 -T4",
+            "-sT -p22,80,443 -T4",
+            "-sT --top-ports 100 -T4",
+            "-sT --top-ports=100 -T4",
+        ):
+            args = finder.port_scan_arguments({"scan_top_ports": 10}, base).split()
+            assert args == ["-sT", "-T4", "--top-ports", "10"], base
+
+    def test_top_ports_capped_at_every_port(self):
+        args = finder.port_scan_arguments({"scan_top_ports": 999999}).split()
+        assert args[-2:] == ["--top-ports", "65535"]
+
+    def test_blank_zero_or_invalid_values_keep_the_default(self):
+        for value in ("", None, 0, "0", -5, "abc", "1.5", [1]):
+            doc = {"scan_max_rate": value, "scan_top_ports": value}
+            assert finder.port_scan_arguments(doc) == finder.PORT_SCAN_ARGUMENTS
+
+
 class TestSubnetLock:
     """The per-subnet lock must not expire under, or outlive, its own scan."""
 
