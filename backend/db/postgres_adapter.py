@@ -65,6 +65,14 @@ _METRICS_TABLES = ("metrics", "metrics_latest")
 # ensure_metric_tag_indexes().
 _INDEXED_TAG_KEYS = ("host", "ip", "mac")
 
+# A service history read filters a host's rows on this tag.  With only the
+# ((tags->>key), id) btree, a service the host rarely or never logs under
+# one identity tag (the finder's open_ports rows carry an empty mac, while
+# Telegraf puts the IP there) walked every row of that host - past the
+# statement timeout on a busy host.  ((tags->>key), (tags->>this), id)
+# turns that walk into a seek; see ensure_metric_tag_indexes().
+_SERVICE_TAG_KEY = "labyrinth_name"
+
 _BOOTSTRAP_LOCK_KEY = 891234765
 
 
@@ -258,7 +266,8 @@ def ensure_metric_tag_indexes(pool):
     newest metrics are an ordered index scan that stops after LIMIT rows.
     Without them a small LIMIT made the planner walk the whole id index,
     filtering every row - past the statement timeout for a host with no
-    metrics.
+    metrics.  Each identity tag also gets ((tags->>key),
+    (tags->>'labyrinth_name'), id), so one service's history is a seek too.
 
     Not part of _bootstrap_schema: on an existing install each build takes
     many minutes, and bootstrap holds an advisory lock that every starting
@@ -271,8 +280,23 @@ def ensure_metric_tag_indexes(pool):
     try:
         conn.autocommit = True
         with conn.cursor() as cur:
+            wanted = []
             for key in _INDEXED_TAG_KEYS:
-                name = "metrics_tag_{}_idx".format(key)
+                wanted.append(
+                    (
+                        "metrics_tag_{}_idx".format(key),
+                        "(tags->>'{}'), id".format(key),
+                    )
+                )
+                wanted.append(
+                    (
+                        "metrics_tag_{}_service_idx".format(key),
+                        "(tags->>'{}'), (tags->>'{}'), id".format(
+                            key, _SERVICE_TAG_KEY
+                        ),
+                    )
+                )
+            for name, columns in wanted:
                 cur.execute(
                     "SELECT i.indisvalid FROM pg_index i "
                     "WHERE i.indexrelid = to_regclass(%s)",
@@ -285,8 +309,8 @@ def ensure_metric_tag_indexes(pool):
                     cur.execute("DROP INDEX {}".format(name))
                 print("Building {}...".format(name))
                 cur.execute(
-                    "CREATE INDEX {} ON metrics ((tags->>'{}'), id) "
-                    "WITH (timescaledb.transaction_per_chunk)".format(name, key)
+                    "CREATE INDEX {} ON metrics ({}) "
+                    "WITH (timescaledb.transaction_per_chunk)".format(name, columns)
                 )
     finally:
         pool.putconn(conn)
@@ -788,18 +812,29 @@ class PostgresCollectionAdapter(base.Collection):
             # tags->>key alone, not the `@>` above: offered both, the
             # planner took the GIN bitmap and read every row of the host
             # (5-10s on 6M rows) instead of the ordered btree (~10ms).
+            service_key = "tags." + _SERVICE_TAG_KEY
+            service = filter.get(service_key)
+            if not isinstance(service, str):
+                service = None
             rest_sql, rest_params = self._translate_filter(
-                {k: v for k, v in filter.items() if k != "$or"}
+                {
+                    k: v
+                    for k, v in filter.items()
+                    if k != "$or" and not (k == service_key and service is not None)
+                }
             )
             branches = []
             for b in ors:
                 ((key, value),) = b.items()
-                branches.append(
-                    (
-                        "{} AND tags->>'{}' = %s".format(rest_sql, key[len("tags.") :]),
-                        rest_params + [value],
-                    )
+                branch_sql = "{} AND tags->>'{}' = %s".format(
+                    rest_sql, key[len("tags.") :]
                 )
+                branch_params = rest_params + [value]
+                if service is not None:
+                    # Text form, to match the ..._service_idx btree.
+                    branch_sql += " AND tags->>'{}' = %s".format(_SERVICE_TAG_KEY)
+                    branch_params.append(service)
+                branches.append((branch_sql, branch_params))
 
         cursor = PostgresCursor(self, where_sql, params, branches)
         if sort is not None:

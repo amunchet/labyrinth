@@ -405,3 +405,29 @@ def test_metric_judge(setup):
     host["open_ports"] = [22, 23, 27, 28]
     output = metrics.judge_port(metric=port_scan, service="open_ports", host=host)
     assert not output
+
+
+def test_read_metrics_closed_ports_history_reads_open_ports(setup):
+    """
+    closed_ports is judged from the finder's open_ports scans and nothing is
+    stored under its own name, so its history must read the open_ports rows.
+    """
+    serve.db["labyrinth"]["metrics"].insert_one(
+        {
+            "timestamp": time.time(),
+            "name": "open_ports",
+            "fields": {"ip": "10.9.9.7", "ports": [22]},
+            "tags": {
+                "host": "",
+                "ip": "10.9.9.7",
+                "mac": "",
+                "name": "open_ports",
+                "labyrinth_name": "open_ports",
+            },
+        }
+    )
+    for service in ("open_ports", "closed_ports"):
+        a = unwrap(serve.read_metrics)("10.9.9.7", service, 10)
+        assert a[1] == 200
+        b = json.loads(a[0])
+        assert [x["name"] for x in b] == ["open_ports"]
