@@ -15,3 +15,6 @@ The survey (ansible_job_7741d80c) succeeded. pve5's vmbr1 ("Roboguide Emu Networ
 
 ## 2026-12-01 00:13 CST
 Run 1 (ansible_job_f825507d) stopped in its read-only preflight, so nothing changed. The CPU check found pve3 reports `invpcid_single` and pve5 doesn't. That's a flag the Linux kernel adds for its own page-table isolation, not a CPUID feature KVM gives guests, and the real features (`pcid`, `invpcid`) are on both nodes. Added it to the check's ignore list and restaged run 1 as request 2856e4d0. Run 2 (request 7f778482) is unchanged and still waits for run 1.
+
+## 2026-12-01 00:32 CST
+roboguide-2 (VM 133) is on pve5. The live migration took 12m36s with 68 ms of downtime, and a live Proxmox query confirms it is running there. Its old disk on pve3's overflow-pool-1 is gone. The run still reported failure: `pvesh create` waited for the task and returned the log together with the task ID, and the script's status poll choked on that. Rewrote run 2 to call `qm` directly (locally on pve5, over cluster SSH on pve3). qm waits for each task and its exit code shows success or failure. Run 2 also now continues if the template is already on pve3. Staged it as request 963b8538, which replaces 7f778482 (to be declined).
