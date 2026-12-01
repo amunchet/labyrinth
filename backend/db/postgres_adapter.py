@@ -450,11 +450,14 @@ def _filter_to_doc(filt):
 
 
 class PostgresCursor(base.Cursor):
-    def __init__(self, collection, where_sql, params, branches=None):
+    def __init__(self, collection, where_sql, params, branches=None, bitmap=False):
         self._collection = collection
         self._where_sql = where_sql
         self._params = params
         self._branches = branches
+        # The branches carry a containment only the GIN index answers, and
+        # GIN is read only through a bitmap - see find()
+        self._bitmap = bitmap
         self._order_sql = None
         self._limit_n = None
 
@@ -512,8 +515,8 @@ class PostgresCursor(base.Cursor):
                 # warm).  Those read every host row anyway, so the walk is
                 # never much worse.
                 cur.execute(
-                    "SET enable_bitmapscan = off; "
                     "SET max_parallel_workers_per_gather = 0"
+                    + ("" if self._bitmap else "; SET enable_bitmapscan = off")
                 )
             try:
                 cur.execute(sql, params)
@@ -801,6 +804,7 @@ class PostgresCollectionAdapter(base.Collection):
         # walked the whole id index instead.  Keep each branch on its own
         # index-ordered query; the cursor merges them when a limit is set.
         branches = None
+        bitmap = False
         ors = filter.get("$or") if self._kind == "metrics" else None
         if ors and all(
             len(b) == 1
@@ -816,27 +820,50 @@ class PostgresCollectionAdapter(base.Collection):
             service = filter.get(service_key)
             if not isinstance(service, str):
                 service = None
+            # A service's own tag (read_metrics' tag_name/tag_value: one
+            # docker container, one file) is in no btree, so a value the
+            # host no longer reports walked every row of that service - past
+            # the statement timeout.  As one containment with the identity
+            # and service it is a GIN lookup that finds nothing at once.
+            own_keys = [
+                k
+                for k, v in filter.items()
+                if k.startswith("tags.")
+                and k != service_key
+                and "." not in k[len("tags.") :]
+                and k[len("tags.") :] not in _INDEXED_TAG_KEYS
+                and isinstance(v, str)
+            ]
+            own_tags = {k[len("tags.") :]: filter[k] for k in own_keys}
             rest_sql, rest_params = self._translate_filter(
                 {
                     k: v
                     for k, v in filter.items()
-                    if k != "$or" and not (k == service_key and service is not None)
+                    if k != "$or"
+                    and not (k == service_key and service is not None)
+                    and k not in own_keys
                 }
             )
             branches = []
             for b in ors:
                 ((key, value),) = b.items()
-                branch_sql = "{} AND tags->>'{}' = %s".format(
-                    rest_sql, key[len("tags.") :]
-                )
+                tag = key[len("tags.") :]
+                branch_sql = "{} AND tags->>'{}' = %s".format(rest_sql, tag)
                 branch_params = rest_params + [value]
                 if service is not None:
                     # Text form, to match the ..._service_idx btree.
                     branch_sql += " AND tags->>'{}' = %s".format(_SERVICE_TAG_KEY)
                     branch_params.append(service)
+                if own_tags:
+                    contained = {**own_tags, tag: value}
+                    if service is not None:
+                        contained[_SERVICE_TAG_KEY] = service
+                    branch_sql += " AND tags @> %s::jsonb"
+                    branch_params.append(_to_jsonb_param(contained))
                 branches.append((branch_sql, branch_params))
+            bitmap = bool(own_tags)
 
-        cursor = PostgresCursor(self, where_sql, params, branches)
+        cursor = PostgresCursor(self, where_sql, params, branches, bitmap)
         if sort is not None:
             cursor.sort(sort)
         if limit is not None:
