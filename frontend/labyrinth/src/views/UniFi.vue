@@ -72,6 +72,11 @@
                   controller.error
                 }}</b-badge>
               </b-card-header>
+              <div v-if="controller.network === false" class="p-2 small">
+                Protect only:
+                {{ controller.protect ? controller.protect.cameras.length : 0 }}
+                cameras, listed under Cameras.
+              </div>
               <div
                 v-for="site in controller.sites.filter((x) => x.monitored)"
                 :key="site.site"
@@ -154,7 +159,7 @@
             >
           </b-alert>
           <b-alert v-if="!loading && !cameras.length" show variant="info">
-            No cameras. Turn on "Watch Protect cameras" for a console under
+            No cameras. Turn on "Watch its Protect cameras" for a console under
             Settings.
           </b-alert>
           <b-table

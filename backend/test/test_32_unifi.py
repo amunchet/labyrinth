@@ -82,7 +82,8 @@ def wired(mac, name, ip, switch, port):
 class FakeController:
     """
     A UniFi console (or, with unifi_os=False, a self-hosted Network
-    application) answering Session.request.  Its network:
+    application) answering Session.request, running the applications in
+    `apps` (an NVR runs only Protect).  Its network:
         GW (gateway) port 11 -SFP+-> CORE port 25
         CORE port 1: PVE, 2: VM1 + VM2, 3: AP, 4: EDGE (off), 5: camera FRONT
         GW port 1: PRINTER; AP: LAPTOP (wireless) and MESH (wireless uplink)
@@ -91,6 +92,7 @@ class FakeController:
 
     def __init__(self, unifi_os=True):
         self.unifi_os = unifi_os
+        self.apps = {"network", "protect"}
         self.up = True
         self.protect_up = True
         self.logins = 0
@@ -223,6 +225,11 @@ class FakeController:
             self.tokens.add(token)
             session.cookies.set("TOKEN", token)
             return response(200, {"username": "viewer"})
+        # UniFi OS serves its web page, signed in or not, for an application
+        # it does not run
+        app = re.match(r"/proxy/(\w+)/", path)
+        if app and app.group(1) not in self.apps:
+            return response(200, text="<!doctype html><title>UniFi OS</title>")
 
         if (
             session.headers.get("X-API-KEY") != "KEY"
@@ -253,6 +260,9 @@ def response(status, body=None, text=""):
     res = requests.models.Response()
     res.status_code = status
     res._content = (json.dumps(body) if body is not None else text).encode()
+    res.headers["Content-Type"] = (
+        "application/json" if body is not None else "text/html"
+    )
     return res
 
 
@@ -491,6 +501,54 @@ def test_self_hosted_controller(setup, fake):
     assert snapshot["protect"]["error"] == "Protect runs only on UniFi OS consoles"
 
 
+def test_protect_only_console(setup, fake):
+    """
+    An NVR runs only Protect: polling its Network says so, and with `network`
+    off its cameras take their IP, switch port and location from the
+    controller whose Network sees them
+    """
+    network = dict(CONTROLLER, protect=False)
+    nvr = dict(CONTROLLER, _id="6566a1b2c3d4e5f6a7b8c9d1", name="NVR", sites=[])
+    unifi_helper.refresh(network, rc)
+    fake.apps = {"protect"}
+    assert unifi_helper.refresh(nvr, rc)["error"] == (
+        'UniFi Network does not run on this console: turn off "Watch its '
+        'UniFi Network devices" if it runs only Protect (an NVR)'
+    )
+
+    nvr["network"] = False
+    fake.requests.clear()
+    snapshot = unifi_helper.refresh(nvr, rc)
+    assert (snapshot["error"], snapshot["stale"], snapshot["sites"]) == ("", False, [])
+    assert not [path for _, path in fake.requests if "/network/" in path]
+
+    snapshots, by_host = unifi_helper.link(
+        [network, nvr], [{"mac": "10.0.0.50", "ip": "10.0.0.50"}], rc
+    )
+    front, back = snapshots[1]["protect"]["cameras"]
+    assert (
+        front["ip"],
+        front["location"],
+        front["uplink"]["name"],
+        front["uplink"]["port"],
+        front["key"],
+    ) == ("10.0.0.50", "HQ", "USW-Pro-48", 5, "10.0.0.50")
+    assert (by_host["10.0.0.50"]["kind"], by_host["10.0.0.50"]["controller"]) == (
+        "camera",
+        "NVR",
+    )
+    assert (back["ip"], back["key"], back["uplink"]) == ("", "", None)
+
+    # A local account reads Protect's own API
+    login = dict(nvr, auth="login", username="viewer", password="secret", api_key="")
+    assert unifi_helper.refresh(login, rc)["error"] == ""
+    assert ("GET", "/proxy/protect/api/cameras") in fake.requests
+
+    fake.apps = set()
+    snapshot = unifi_helper.refresh(nvr, rc)
+    assert snapshot["protect"]["error"] == "UniFi Protect does not run on this console"
+
+
 def test_outage_keeps_last_snapshot_and_remembers_clients(setup, fake, monkeypatch):
     """
     Clients that drop off stay at their last port for a while, and a
@@ -701,6 +759,7 @@ def test_controller_routes(setup):
         ({"url": "https://unifi.test/manage/site/default"}, 407),
         ({"url": evil}, 407),
         ({"api_key": ""}, 407),
+        ({"network": False}, 407),
         ({"auth": "login", "username": "viewer"}, 407),
         ({"auth": evil}, 407),
         ({"sites": [{"location": "HQ"}]}, 407),
@@ -720,24 +779,29 @@ def test_controller_routes(setup):
     assert (listed["has_api_key"], listed["has_password"]) == (True, False)
     assert "api_key" not in listed
     assert "password" not in listed
-    assert (listed["verify_ssl"], listed["protect"], listed["add_devices"]) == (
-        False,
-        False,
-        True,
-    )
+    assert (
+        listed["verify_ssl"],
+        listed["network"],
+        listed["protect"],
+        listed["add_devices"],
+    ) == (False, True, False, True)
     assert listed["sites"] == [{"site": "default", "location": "HQ", "monitor": True}]
 
     # A blank secret keeps the saved one; changing credentials drops the session
     for name in ("SESSION_KEY", "LOGIN_WAIT_KEY", "CACHE_KEY"):
         rc.set(getattr(unifi_helper, name).format(controller_id), "x")
     a = unwrap(serve.create_edit_unifi_controller)(
-        {"_id": controller_id, "api_key": "", "protect": True}
+        {"_id": controller_id, "api_key": "", "network": False, "protect": True}
     )
     assert a[1] == 200
     saved = serve.db["labyrinth"]["unifi_controllers"].find_one(
         {"name_key": "hq console"}
     )
-    assert (saved["api_key"], saved["protect"]) == ("KEY", True)
+    assert (saved["api_key"], saved["network"], saved["protect"]) == (
+        "KEY",
+        False,
+        True,
+    )
     assert rc.exists(unifi_helper.SESSION_KEY.format(controller_id))
 
     a = unwrap(serve.create_edit_unifi_controller)(

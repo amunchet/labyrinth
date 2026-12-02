@@ -5155,8 +5155,9 @@ def create_edit_unifi_controller(inp=""):
           "login" (a local account, which also works on a self-hosted Network
           application).  A blank API key or password keeps the saved one,
           unless the URL changes: saved secrets are never sent to a new address
-        - `protect` also watches its Protect cameras; `add_devices` adds its
-          devices and cameras to the inventory
+        - `network` (on unless given) watches its UniFi Network devices and
+          switch ports, `protect` its Protect cameras: an NVR runs only Protect.
+          `add_devices` adds its devices and cameras to the inventory
         - `sites` maps UniFi site names to Labyrinth locations, and a site with
           `monitor` false is not polled
     """
@@ -5200,9 +5201,12 @@ def create_edit_unifi_controller(inp=""):
         "name_key": name.casefold(),
         "url": "{}://{}".format(url.scheme, url.netloc),
         "verify_ssl": bool(given("verify_ssl", False)),
+        "network": bool(given("network", True)),
         "protect": bool(given("protect", False)),
         "add_devices": bool(given("add_devices", True)),
     }
+    if not (doc["network"] or doc["protect"]):
+        return "Watch its UniFi Network devices, its Protect cameras, or both", 407
     # Saved secrets stay with the URL they were entered for, so an admin cannot
     # send credentials they are unable to read to an address of their choosing
     keep = existing.get("url") == doc["url"]
