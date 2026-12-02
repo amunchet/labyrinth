@@ -39,7 +39,7 @@ Restaged as bd332dd0, which:
 - resumes from the half-done state: it accepts its own net1 and firewall file, and creates the revert timer only once;
 - prints firewall diagnostics if the rules really don't load.
 
-## 2026-12-02 16:20 CST
+## 2026-12-02 16:09 CST
 The resumable `roboguide-2-temp-lan` run (ansible_job_fb5b761d) succeeded. Its firewall check found the rules, and VM 133 got 192.168.9.54 on a temporary NIC that passes only the Roboguide MCP port. The NIC is due to be removed at 23:55 CST.
 
 Copied everything from VM 133 that was missing in Dropbox to `/ai/roboguide2_vm133_sync_20261202/` (21 zips, 846 MB, with README and SHA256SUMS):
