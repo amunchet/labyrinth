@@ -398,13 +398,18 @@ CALLBACK = "https://flagship.example/api/session-callback/" + "ab" * 32
 
 @pytest.fixture
 def armada():
-    """Mocks Armada: every POST answers with a new request id, every DELETE clears."""
+    """
+    Mocks Armada: every POST answers with a new request id, every PATCH
+    (progress) marks one in progress, every DELETE clears.
+    """
     ids = iter("id{}".format(n) for n in range(100))
-    with patch("serve.requests.post") as post, patch("serve.requests.delete") as delete:
+    with patch("serve.requests.post") as post, patch(
+        "serve.requests.delete"
+    ) as delete, patch("serve.requests.patch") as progress:
         post.side_effect = lambda *a, **k: MagicMock(
             **{"json.return_value": {"id": next(ids)}}
         )
-        yield post, delete
+        yield post, delete, progress
 
 
 def _stored(conversation_id):
@@ -420,7 +425,7 @@ def _question(text="Is tonight OK?"):
 
 
 def test_without_armada_nothing_is_sent(db, alerts, uploads, redis_stub, armada):
-    post, delete = armada
+    post, delete, progress = armada
     client = LabyrinthClient()
     asked = client.start_conversation("Plain", "OK?", needs_response=True)
     assert asked["armada_request"] is False
@@ -436,7 +441,7 @@ def test_without_armada_nothing_is_sent(db, alerts, uploads, redis_stub, armada)
 
 
 def test_deploy_without_a_conversation_raises_a_request(db, alerts, uploads, armada):
-    post, delete = armada
+    post, delete, progress = armada
     staged = LabyrinthClient().prepare_deployment(
         {
             "hosts": ["10.0.0.5"],
@@ -461,7 +466,7 @@ def test_deploy_without_a_conversation_raises_a_request(db, alerts, uploads, arm
 
 
 def test_question_then_reply_finishes_the_request(db, alerts, armada):
-    post, delete = armada
+    post, delete, progress = armada
     asked = _question("x" * 1500)
     assert asked["armada_request"] is True
     assert post.call_args.kwargs["json"]["url"] == asked["url"]
@@ -476,22 +481,100 @@ def test_question_then_reply_finishes_the_request(db, alerts, armada):
     delete.assert_called_once()
 
 
-def test_launch_alone_does_not_finish_but_the_run_result_does(
-    db, alerts, uploads, redis_stub, armada
-):
-    post, delete = armada
-    staged = LabyrinthClient().prepare_deployment(
+def _stage(conversation_id=""):
+    """Stage a deployment from the Armada session, in a conversation or a new one."""
+    return LabyrinthClient().prepare_deployment(
         {
             "hosts": ["10.0.0.5"],
             "playbook": "existing",
             "become_file": "creds",
+            "conversation_id": conversation_id,
             "armada_callback": CALLBACK,
         }
     )
+
+
+def test_launch_marks_in_progress_and_the_run_result_finishes(
+    db, alerts, uploads, redis_stub, armada
+):
+    post, delete, progress = armada
+    staged = _stage()
     out, status, _ = _deploy(staged["request_id"], vault_password="pw")
     assert status == 200
+    progress.assert_called_once_with(
+        CALLBACK + "/id0", json={"status": "in_progress"}, timeout=10
+    )
+    delete.assert_not_called()
+    # Kept, so the run's result can still finish it
+    assert _stored(staged["conversation_id"])["armada_requests"] == [
+        {"callback": CALLBACK, "id": "id0"}
+    ]
+
+    _finish_run(
+        out["job_id"], staged["conversation_id"], staged["request_id"], _recap()
+    )
+    delete.assert_called_once_with(CALLBACK + "/id0", timeout=10)
+    assert _stored(staged["conversation_id"])["armada_requests"] == []
+    progress.assert_called_once()
+
+
+def test_launch_with_a_question_open_leaves_the_requests(
+    db, alerts, uploads, redis_stub, armada
+):
+    post, delete, progress = armada
+    conversation_id = _question()["conversation_id"]
+    staged = _stage(conversation_id)
+    assert _deploy(staged["request_id"], vault_password="pw")[1] == 200
+    progress.assert_not_called()
+    delete.assert_not_called()
+    assert _conversation(conversation_id)["needs_human"] is True
+
+
+def test_launching_the_last_of_two_deploys_marks_both(
+    db, alerts, uploads, redis_stub, armada
+):
+    post, delete, progress = armada
+    first = _stage()
+    second = _stage(first["conversation_id"])
+    assert _deploy(first["request_id"], vault_password="pw")[1] == 200
+    progress.assert_not_called()
+
+    assert _deploy(second["request_id"], vault_password="pw")[1] == 200
+    assert [x.args[0] for x in progress.call_args_list] == [
+        CALLBACK + "/id0",
+        CALLBACK + "/id1",
+    ]
+    assert len(_stored(first["conversation_id"])["armada_requests"]) == 2
     delete.assert_not_called()
 
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"side_effect": requests.ConnectionError("down")},
+        # An Armada that predates the endpoint
+        {
+            "return_value": MagicMock(
+                **{"raise_for_status.side_effect": requests.HTTPError("405")}
+            )
+        },
+    ],
+)
+def test_failed_progress_still_records_the_launch(
+    db, alerts, uploads, redis_stub, armada, capsys, failure
+):
+    post, delete, progress = armada
+    progress.configure_mock(**failure)
+    staged = _stage()
+    out, status, _ = _deploy(staged["request_id"], vault_password="pw")
+    assert status == 200
+    progress.assert_called_once()
+    found = _conversation(staged["conversation_id"])
+    assert found["messages"][-1]["kind"] == "launched"
+    assert found["needs_human"] is False
+    assert CALLBACK not in capsys.readouterr().out
+
+    # The request stays raised until the run's result finishes it, as before
     _finish_run(
         out["job_id"], staged["conversation_id"], staged["request_id"], _recap()
     )
@@ -500,7 +583,7 @@ def test_launch_alone_does_not_finish_but_the_run_result_does(
 
 @pytest.mark.parametrize("finish", ["declined", "closed", "agent closed"])
 def test_decline_and_close_finish_everything(db, alerts, uploads, armada, finish):
-    post, delete = armada
+    post, delete, progress = armada
     conversation_id = _question()["conversation_id"]
     staged = LabyrinthClient().prepare_deployment(
         {
@@ -525,7 +608,7 @@ def test_decline_and_close_finish_everything(db, alerts, uploads, armada, finish
 
 
 def test_two_questions_with_the_same_id_finish_once(db, alerts, armada):
-    post, delete = armada
+    post, delete, progress = armada
     post.side_effect = None
     post.return_value.json.return_value = {"id": "same"}
     conversation_id = _question()["conversation_id"]
@@ -541,7 +624,7 @@ def test_two_questions_with_the_same_id_finish_once(db, alerts, armada):
 def test_a_newer_session_takes_over_but_old_requests_finish_where_they_went(
     db, alerts, armada
 ):
-    post, delete = armada
+    post, delete, progress = armada
     conversation_id = _question()["conversation_id"]
     newer = CALLBACK.replace("ab" * 32, "cd" * 32)
     LabyrinthClient().send_message(conversation_id, "Still there?", True, newer)
@@ -566,7 +649,7 @@ def test_a_newer_session_takes_over_but_old_requests_finish_where_they_went(
     ],
 )
 def test_armada_down_still_records_the_ask(db, alerts, armada, capsys, failure):
-    post, delete = armada
+    post, delete, progress = armada
     post.side_effect = None
     post.configure_mock(**failure)
     asked = _question()
@@ -578,7 +661,7 @@ def test_armada_down_still_records_the_ask(db, alerts, armada, capsys, failure):
 
 
 def test_failed_finish_still_records_the_answer(db, alerts, armada, capsys):
-    post, delete = armada
+    post, delete, progress = armada
     delete.side_effect = requests.ConnectionError("down")
     conversation_id = _question()["conversation_id"]
     assert (
@@ -611,7 +694,7 @@ def test_callback_is_never_returned(db, alerts, armada):
     ],
 )
 def test_invalid_callback_is_ignored(db, alerts, armada, callback):
-    post, delete = armada
+    post, delete, progress = armada
     asked = LabyrinthClient().start_conversation(
         "Odd", "OK?", needs_response=True, armada_callback=callback
     )
