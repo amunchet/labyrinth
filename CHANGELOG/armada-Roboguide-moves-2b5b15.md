@@ -27,3 +27,6 @@ The roboguide VMs were created with OS type "Linux" (ostype l26), so Proxmox sta
 
 ## 2026-12-01 23:19 CST
 `roboguide-windows-ostype` (ansible_job_1fe3dead) succeeded. The template is win10 now, with Hyper-V enlightenments, base=localtime and the kvm-pit discard policy in its command line. On roboguide-2 and roboguide-3 the change is pending until a stop and start from Proxmox. Both nodes are on America/Chicago, so the guests' clocks will start at Central time. Side effect: pve5 (Proxmox 8.3) pinned roboguide-2 to machine pc-i440fx-9.0, the version Windows was installed on. pve3 (Proxmox 8.1) pinned nothing, and its fallback for unpinned Windows VMs is pc-i440fx-5.1, so roboguide-3 and future clones would start on that older chipset. Staged `roboguide-windows-machine-pin` (request 541082de) to pin both to the machine type roboguide-3 runs today, before its next restart.
+
+## 2026-12-01 23:20 CST
+`roboguide-windows-machine-pin` (ansible_job_0d4c9b15) succeeded. The template is pinned to machine pc-i440fx-8.1, and its command line now starts with type=pc-i440fx-8.1+pve0, the Hyper-V enlightenments and base=localtime. roboguide-3 has ostype win10 and machine pc-i440fx-8.1 pending, roboguide-2 has ostype win10, machine pc-i440fx-9.0 and 12425 MiB pending. Both apply at a stop and start from Proxmox, which is left to the user.
