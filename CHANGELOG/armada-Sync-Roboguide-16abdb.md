@@ -1,0 +1,27 @@
+# Changelog: Sync Roboguide
+
+- Armada session: `Sync Roboguide`
+- Branch: `armada/Sync-Roboguide-16abdb`
+- Base branch: `master`
+- Started: 2026-12-02 20:54 UTC
+
+Entries are appended newest last, each stamped with the UTC date and time.
+
+## 2026-12-02 15:40 CST
+Checked VM 133 (roboguide-2) against Dropbox. Already archived:
+- Moonshot_Sanding and R39_OSFG_Sanding: their `.rgx` archives hold the VM's current cells. Only PGTrace program traces and two cache files are missing.
+- R39_Backup, R39_Decode, MCP_HostTest, HandlingPRO1 and the spike.
+
+Missing from Dropbox:
+- R39_TD_Sim, made 11/24 as a copy of the OS FG cell;
+- 8 Moonshot_Sanding_mcpverify cells;
+- the RoboguideMCP work folders (backups, staging, controller, logs).
+
+These are now zipped into `Documents\Dropbox_Outbox_20261202` on the VM, with full zips of the two archived cells.
+
+The VM can't upload them yet. Since its move to pve5, its only NIC is on the isolated "Roboguide Emu Network" bridge, which has no DHCP. Staged Labyrinth playbook `roboguide-2-temp-lan` (conversation 2b731e45), which:
+- hot-plugs a second e1000 NIC on pve5's LAN;
+- Proxmox-firewalls it to the Roboguide MCP port;
+- removes it again by itself after 8 hours.
+
+The first staging (c147c8d5) failed at launch, because Ansible's free-form `shell:` argument splitting choked on an apostrophe in a heredoc comment. It is restaged as 96bb693a, with the `cmd:` form throughout.
