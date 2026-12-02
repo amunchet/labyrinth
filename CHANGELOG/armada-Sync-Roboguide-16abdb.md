@@ -55,3 +55,15 @@ Staged optional `roboguide-2-temp-lan-revert-now` (01759edc), to take the tempor
 
 ## 2026-12-02 16:27 CST
 Ran `roboguide-2-temp-lan-revert-now` (ansible_job_195a057a). It hot-unplugged VM 133's temporary LAN NIC, deleted its firewall file and cancelled the 23:55 timer. roboguide-2 is back to only net0 on pve5's isolated "Roboguide Emu Network", as before. Closed Labyrinth conversation 2b731e45.
+
+## 2026-12-02 17:51 CST
+Brought roboguide-3 (VM 136 on pve3, the new ROBOGUIDE install) up to roboguide-2's state.
+
+From Dropbox, copied over the Roboguide MCP (17 files, every SHA-256 checked against the Dropbox checksum lists on arrival) and installed by a script on the VM:
+- R39_OSFG_Sanding, R39_TD_Sim and the current Moonshot_Sanding into My Workcells. The 10/27 Moonshot_Sanding it replaced is kept in `C:\RoboguideMCP\pre_dropbox_sync_20261202`.
+- The 10 Moonshot_Sanding mcpverify cells into `My Workcells\_mcp_verify`, where roboguide-2 has them.
+- roboguide-2's MCP backups and staging merged into the MCP's work folder, without overwriting anything newer. Its logs are kept apart in `work\logs\roboguide-2_20261202`.
+
+The MCP now lists the same 24 cells as roboguide-2. R39_OSFG_Sanding, R39_TD_Sim and Moonshot_Sanding pass `cell_validate`, and the OS FG cell's 43 restorable backups are there.
+
+Network: roboguide-3 is now static 10.1.1.135/24 (gateway 10.1.1.1, DNS 192.168.10.101, the values development-caddy's DHCP gave it at .137). The MCP answers there at the configured address. The network is now classed Private instead of Public, so the installer's MCP firewall rule (Domain/Private) applies. 10.1.1.135 is inside development-caddy's dhcpd pool with no reservation, as it was for roboguide-2.
