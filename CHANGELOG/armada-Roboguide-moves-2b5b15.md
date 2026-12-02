@@ -21,3 +21,6 @@ roboguide-2 (VM 133) is on pve5. The live migration took 12m36s with 68 ms of do
 
 ## 2026-12-01 00:54 CST
 Finished the roboguide moves (ansible_job_ecbc108d succeeded). windows-roboguide-template (127) is now a template on pve3, with its disks on local-lvm and its CD drive empty; the ssd1 copies on pve5 were removed. roboguide-3 (136) is a full clone on pve3's overflow-pool-1 with roboguide-2's settings: 2x2 vCPUs (cpu host), 12425 MiB RAM, e1000 on vmbr1 (the Caddy Private Network), boot from disk first. It is running at 10.1.1.137 by DHCP. RDP and SMB don't answer yet, most likely Windows' Public-network firewall on the new NIC. Still open for the user: decline the obsolete request 7f778482, the orphaned 64G LV ssd1:vm-133-disk-0 on pve5, and possibly re-activating the ROBOGUIDE license on roboguide-3.
+
+## 2026-12-01 23:14 CST
+The roboguide VMs were created with OS type "Linux" (ostype l26), so Proxmox starts these Windows guests without Hyper-V enlightenments and with a UTC clock. Staged `roboguide-windows-ostype` (request d486fa4e) to set ostype win10 on roboguide-2 (133), roboguide-3 (136) and windows-roboguide-template (127), behind a read-only preflight. Nothing is restarted. The template's change applies at once, and future clones inherit it. On the two running VMs it waits until a stop and start from Proxmox.
