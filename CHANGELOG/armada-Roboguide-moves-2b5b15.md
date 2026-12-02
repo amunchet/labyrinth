@@ -30,3 +30,6 @@ The roboguide VMs were created with OS type "Linux" (ostype l26), so Proxmox sta
 
 ## 2026-12-01 23:20 CST
 `roboguide-windows-machine-pin` (ansible_job_0d4c9b15) succeeded. The template is pinned to machine pc-i440fx-8.1, and its command line now starts with type=pc-i440fx-8.1+pve0, the Hyper-V enlightenments and base=localtime. roboguide-3 has ostype win10 and machine pc-i440fx-8.1 pending, roboguide-2 has ostype win10, machine pc-i440fx-9.0 and 12425 MiB pending. Both apply at a stop and start from Proxmox, which is left to the user.
+
+## 2026-12-01 23:27 CST
+The user asked for roboguide-2 and roboguide-3 to be restarted to apply their pending changes. Staged `roboguide-restart` (request 60870f77). Its read-only preflight requires each VM to be running and unlocked with exactly the expected pending changes. Then, roboguide-3 first, it shuts each one down by ACPI (10-minute timeout, never forced) and starts it again. It confirms no pending changes remain, then waits for traffic only a booted Windows sends (NetBIOS, LLMNR, SSDP, mDNS or Microsoft DHCP) on the VM's tap interface. That check needs no guest agent and works on roboguide-2's isolated network. If roboguide-3 doesn't come back cleanly, roboguide-2 is not touched.
