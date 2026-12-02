@@ -3584,7 +3584,11 @@ def read_metrics(host, service="", count=100, option=""):
 
     found_service = db["labyrinth"]["services"].find_one({"display_name": service})
 
-    if service != "" and found_service:
+    if service.strip() in ("open_ports", "closed_ports"):
+        # Both are judged from the finder's open_ports scans; nothing is
+        # ever stored as closed_ports, so its history was always empty.
+        or_clause["tags.labyrinth_name"] = "open_ports"
+    elif service != "" and found_service:
         or_clause["tags.labyrinth_name"] = found_service["name"]
         if (
             "tag_name" in found_service

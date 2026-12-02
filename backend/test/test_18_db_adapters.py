@@ -444,6 +444,47 @@ def test_identity_or_with_limit_returns_newest_once(db):
     assert len(list(db["metrics"].find(query))) == 3
 
 
+def test_identity_or_with_service_tag_returns_only_that_series(db):
+    """
+    A service watching one docker container (read_metrics' tag_name and
+    tag_value) gets that container's rows only, newest first, and none for a
+    container the host no longer runs - the case that walked every row of
+    the service on Postgres until the tag went into a GIN containment.
+    """
+    now = datetime.datetime.now()
+    for minutes, container in [(3, "web"), (2, "db"), (1, "web"), (0, "db")]:
+        db["metrics"].insert_one(
+            {
+                "name": "docker_container_status",
+                "tags": {
+                    "ip": "10.0.0.5",
+                    "mac": "10.0.0.5",
+                    "labyrinth_name": "docker_container_status",
+                    "container_name": container,
+                },
+                "fields": {"age": minutes},
+                "timestamp": now - datetime.timedelta(minutes=minutes),
+            }
+        )
+
+    def history(container):
+        query = {
+            "$or": [
+                {"tags.host": "10.0.0.5"},
+                {"tags.ip": "10.0.0.5"},
+                {"tags.mac": "10.0.0.5"},
+            ],
+            "tags.labyrinth_name": "docker_container_status",
+            "tags.container_name": container,
+        }
+        found = db["metrics"].find(query).sort("_id", -1).limit(10)
+        return [m["fields"]["age"] for m in found]
+
+    assert history("web") == [1, 3]
+    assert history("db") == [0, 2]
+    assert history("removed") == []
+
+
 def test_ttl_emulation_lt_delete(db):
     old_item = {
         "name": "stale",

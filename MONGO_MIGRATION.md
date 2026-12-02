@@ -189,21 +189,41 @@ optionally a service tag, sorted by `_id`, limited. No single index serves an
 - past the statement timeout for a host with no metrics.
 
 - `ensure_metric_tag_indexes()` (`backend/db/postgres_adapter.py`) builds a
-  btree on `((tags->>'host'|'ip'|'mac'), id)`.
+  btree on `((tags->>'host'|'ip'|'mac'), id)`, and for one service's history
+  `metrics_tag_<key>_service_idx` on `((tags->>key), (tags->>'labyrinth_name'), id)`.
 - With a limit, the adapter runs each `$or` branch as its own ordered index scan
   that stops at the limit, and merges them with `UNION`. `UNION` rather than
   `UNION ALL` because `ip` and `mac` often hold the same value. For those
   statements only, it turns off bitmap and parallel scans: the planner misjudges
   the service filter and picks plans that read and sort every row of the host.
-- Measured on 6M local rows: 5-260 ms warm for empty, sparse and dense hosts
-  alike, against 60 s+ before. A cold 1000-row history graph can take a few
-  seconds.
+- The service filter goes on each branch in the service index's text form, so a
+  service the host rarely or never logs under one identity tag is a seek. Before
+  that, a Telegraf host's port check history walked every row of the host on the
+  `mac` branch, because the finder's `open_ports` rows carry an empty `mac`.
+- A service's own tag (`tag_name`/`tag_value`: one docker container, one file)
+  is in no btree. It goes on each branch as one `tags @>` containment with the
+  identity and service, and bitmap scans stay on for that statement, because
+  the GIN index is read only through a bitmap. A container the host no longer
+  runs is then a GIN lookup that finds nothing, where the walk read every row of
+  the service. The cost: a tag that matches many of the host's series reads all
+  of them (10 series, 144k rows: ~10 s locally) instead of stopping at the limit.
+  The production tags select one series per host.
+- Measured on 3.5M local rows (one host with 1.7M): a 1000-row history 0.1-0.2 s
+  for untagged services and 0.5-2.5 s for tagged ones, a missing service or tag
+  1-10 ms. Before: 80 s for the port check, a timeout for a removed container.
 
 **The indexes are not built at startup.** On a populated table each one takes
 many minutes, and `_bootstrap_schema` holds an advisory lock that every starting
 process waits on. The nightly `compact_metrics.py` builds them, one chunk per
 transaction so writes are only held up for the chunk being indexed. It also
 rebuilds any index an interrupted build left invalid.
+
+Locally (4 cores, 128MB `maintenance_work_mem`, 1.9GB of rows) each index
+took 22-30 s, and inserts into the newest chunk waited 7 s of that while it
+was indexed. Reads never wait. Size per row: `metrics_tag_<key>_idx` 50-59 B,
+`metrics_tag_<key>_service_idx` 64-75 B (about 1.25x), so the three service
+indexes need about 1.25x the disk the three `metrics_tag_<key>_idx` use now
+(`SELECT hypertable_index_size('metrics_tag_ip_idx')`). Check free space first.
 
 Until they exist, the per-branch reads have no btree to walk and are as slow as
 before. **Build them right after deploying**, without waiting for the 02:00 run.
@@ -212,7 +232,7 @@ Compaction is safe to re-run, so the same script does it:
 ```bash
 docker compose -f docker-compose-production.yml exec -d samplecron bash -c \
   '/cron/compact_metrics.sh > /var/log/compact_metrics_manual 2>&1'
-# progress: "Building metrics_tag_<key>_idx..." lines in that log, or
+# progress: "Building metrics_tag_<key>[_service]_idx..." lines in that log, or
 docker compose -f docker-compose-production.yml exec samplecron \
   tail -f /var/log/compact_metrics_manual
 ```

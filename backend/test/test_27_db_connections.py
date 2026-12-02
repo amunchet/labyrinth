@@ -16,6 +16,7 @@ pool's own bookkeeping.
 
 import os
 import threading
+import time
 
 import psycopg2
 import psycopg2.pool
@@ -421,13 +422,15 @@ def test_metric_tag_indexes_build_and_repair(observer):
     The nightly job builds them; a re-run is a no-op, and a build left
     invalid by an interruption is rebuilt rather than skipped forever.
     """
-    names = ["metrics_tag_{}_idx".format(k) for k in ["host", "ip", "mac"]]
+    names = ["metrics_tag_{}_idx".format(k) for k in ["host", "ip", "mac"]] + [
+        "metrics_tag_{}_service_idx".format(k) for k in ["host", "ip", "mac"]
+    ]
 
     def valid():
         with observer.cursor() as cur:
             cur.execute(
                 "SELECT count(*) FROM pg_index "
-                "WHERE indexrelid = ANY(ARRAY[%s, %s, %s]::regclass[]) "
+                "WHERE indexrelid = ANY(ARRAY[%s, %s, %s, %s, %s, %s]::regclass[]) "
                 "AND indisvalid",
                 names,
             )
@@ -436,18 +439,18 @@ def test_metric_tag_indexes_build_and_repair(observer):
     client = PostgresClientAdapter()
     try:
         postgres_adapter.ensure_metric_tag_indexes(client.get_pool())
-        assert valid() == 3
+        assert valid() == 6
         postgres_adapter.ensure_metric_tag_indexes(client.get_pool())
-        assert valid() == 3
+        assert valid() == 6
 
         with observer.cursor() as cur:
             cur.execute(
                 "UPDATE pg_index SET indisvalid = false "
                 "WHERE indexrelid = 'metrics_tag_ip_idx'::regclass"
             )
-        assert valid() == 2
+        assert valid() == 5
         postgres_adapter.ensure_metric_tag_indexes(client.get_pool())
-        assert valid() == 3
+        assert valid() == 6
     finally:
         client.close()
 
@@ -471,5 +474,43 @@ def test_merged_identity_read_leaves_planner_settings_alone(monkeypatch):
                 assert cur.fetchone()[0] != "0"
         finally:
             pool.putconn(conn)
+    finally:
+        client.close()
+
+
+def test_merged_identity_read_filters_on_service():
+    """A service history read keeps the service filter on every identity
+    branch (as text, so the ..._service_idx btree serves it) and returns
+    only that service's rows, newest first."""
+    client = PostgresClientAdapter()
+    try:
+        metrics = client["labyrinth"]["metrics"]
+        metrics.delete_many({"tags.ip": "10.9.9.8"})
+        now = time.time()
+        for i, name in enumerate(["cpu", "open_ports", "cpu", "open_ports", "cpu"]):
+            metrics.insert_one(
+                {
+                    "timestamp": now - 100 + i,
+                    "name": name,
+                    "tags": {
+                        "ip": "10.9.9.8",
+                        "mac": "" if name == "open_ports" else "10.9.9.8",
+                        "host": "svc-host",
+                        "labyrinth_name": name,
+                    },
+                }
+            )
+        query = {
+            "$or": [
+                {"tags.host": "10.9.9.8"},
+                {"tags.ip": "10.9.9.8"},
+                {"tags.mac": "10.9.9.8"},
+            ],
+            "tags.labyrinth_name": "open_ports",
+        }
+        rows = list(metrics.find(query).sort("_id", -1).limit(5))
+        assert [r["name"] for r in rows] == ["open_ports", "open_ports"]
+        assert rows[0]["_id"] > rows[1]["_id"]
+        metrics.delete_many({"tags.ip": "10.9.9.8"})
     finally:
         client.close()

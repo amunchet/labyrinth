@@ -65,6 +65,14 @@ _METRICS_TABLES = ("metrics", "metrics_latest")
 # ensure_metric_tag_indexes().
 _INDEXED_TAG_KEYS = ("host", "ip", "mac")
 
+# A service history read filters a host's rows on this tag.  With only the
+# ((tags->>key), id) btree, a service the host rarely or never logs under
+# one identity tag (the finder's open_ports rows carry an empty mac, while
+# Telegraf puts the IP there) walked every row of that host - past the
+# statement timeout on a busy host.  ((tags->>key), (tags->>this), id)
+# turns that walk into a seek; see ensure_metric_tag_indexes().
+_SERVICE_TAG_KEY = "labyrinth_name"
+
 _BOOTSTRAP_LOCK_KEY = 891234765
 
 
@@ -258,7 +266,8 @@ def ensure_metric_tag_indexes(pool):
     newest metrics are an ordered index scan that stops after LIMIT rows.
     Without them a small LIMIT made the planner walk the whole id index,
     filtering every row - past the statement timeout for a host with no
-    metrics.
+    metrics.  Each identity tag also gets ((tags->>key),
+    (tags->>'labyrinth_name'), id), so one service's history is a seek too.
 
     Not part of _bootstrap_schema: on an existing install each build takes
     many minutes, and bootstrap holds an advisory lock that every starting
@@ -271,8 +280,23 @@ def ensure_metric_tag_indexes(pool):
     try:
         conn.autocommit = True
         with conn.cursor() as cur:
+            wanted = []
             for key in _INDEXED_TAG_KEYS:
-                name = "metrics_tag_{}_idx".format(key)
+                wanted.append(
+                    (
+                        "metrics_tag_{}_idx".format(key),
+                        "(tags->>'{}'), id".format(key),
+                    )
+                )
+                wanted.append(
+                    (
+                        "metrics_tag_{}_service_idx".format(key),
+                        "(tags->>'{}'), (tags->>'{}'), id".format(
+                            key, _SERVICE_TAG_KEY
+                        ),
+                    )
+                )
+            for name, columns in wanted:
                 cur.execute(
                     "SELECT i.indisvalid FROM pg_index i "
                     "WHERE i.indexrelid = to_regclass(%s)",
@@ -285,8 +309,8 @@ def ensure_metric_tag_indexes(pool):
                     cur.execute("DROP INDEX {}".format(name))
                 print("Building {}...".format(name))
                 cur.execute(
-                    "CREATE INDEX {} ON metrics ((tags->>'{}'), id) "
-                    "WITH (timescaledb.transaction_per_chunk)".format(name, key)
+                    "CREATE INDEX {} ON metrics ({}) "
+                    "WITH (timescaledb.transaction_per_chunk)".format(name, columns)
                 )
     finally:
         pool.putconn(conn)
@@ -426,11 +450,14 @@ def _filter_to_doc(filt):
 
 
 class PostgresCursor(base.Cursor):
-    def __init__(self, collection, where_sql, params, branches=None):
+    def __init__(self, collection, where_sql, params, branches=None, bitmap=False):
         self._collection = collection
         self._where_sql = where_sql
         self._params = params
         self._branches = branches
+        # The branches carry a containment only the GIN index answers, and
+        # GIN is read only through a bitmap - see find()
+        self._bitmap = bitmap
         self._order_sql = None
         self._limit_n = None
 
@@ -488,8 +515,8 @@ class PostgresCursor(base.Cursor):
                 # warm).  Those read every host row anyway, so the walk is
                 # never much worse.
                 cur.execute(
-                    "SET enable_bitmapscan = off; "
                     "SET max_parallel_workers_per_gather = 0"
+                    + ("" if self._bitmap else "; SET enable_bitmapscan = off")
                 )
             try:
                 cur.execute(sql, params)
@@ -777,6 +804,7 @@ class PostgresCollectionAdapter(base.Collection):
         # walked the whole id index instead.  Keep each branch on its own
         # index-ordered query; the cursor merges them when a limit is set.
         branches = None
+        bitmap = False
         ors = filter.get("$or") if self._kind == "metrics" else None
         if ors and all(
             len(b) == 1
@@ -788,20 +816,54 @@ class PostgresCollectionAdapter(base.Collection):
             # tags->>key alone, not the `@>` above: offered both, the
             # planner took the GIN bitmap and read every row of the host
             # (5-10s on 6M rows) instead of the ordered btree (~10ms).
+            service_key = "tags." + _SERVICE_TAG_KEY
+            service = filter.get(service_key)
+            if not isinstance(service, str):
+                service = None
+            # A service's own tag (read_metrics' tag_name/tag_value: one
+            # docker container, one file) is in no btree, so a value the
+            # host no longer reports walked every row of that service - past
+            # the statement timeout.  As one containment with the identity
+            # and service it is a GIN lookup that finds nothing at once.
+            own_keys = [
+                k
+                for k, v in filter.items()
+                if k.startswith("tags.")
+                and k != service_key
+                and "." not in k[len("tags.") :]
+                and k[len("tags.") :] not in _INDEXED_TAG_KEYS
+                and isinstance(v, str)
+            ]
+            own_tags = {k[len("tags.") :]: filter[k] for k in own_keys}
             rest_sql, rest_params = self._translate_filter(
-                {k: v for k, v in filter.items() if k != "$or"}
+                {
+                    k: v
+                    for k, v in filter.items()
+                    if k != "$or"
+                    and not (k == service_key and service is not None)
+                    and k not in own_keys
+                }
             )
             branches = []
             for b in ors:
                 ((key, value),) = b.items()
-                branches.append(
-                    (
-                        "{} AND tags->>'{}' = %s".format(rest_sql, key[len("tags.") :]),
-                        rest_params + [value],
-                    )
-                )
+                tag = key[len("tags.") :]
+                branch_sql = "{} AND tags->>'{}' = %s".format(rest_sql, tag)
+                branch_params = rest_params + [value]
+                if service is not None:
+                    # Text form, to match the ..._service_idx btree.
+                    branch_sql += " AND tags->>'{}' = %s".format(_SERVICE_TAG_KEY)
+                    branch_params.append(service)
+                if own_tags:
+                    contained = {**own_tags, tag: value}
+                    if service is not None:
+                        contained[_SERVICE_TAG_KEY] = service
+                    branch_sql += " AND tags @> %s::jsonb"
+                    branch_params.append(_to_jsonb_param(contained))
+                branches.append((branch_sql, branch_params))
+            bitmap = bool(own_tags)
 
-        cursor = PostgresCursor(self, where_sql, params, branches)
+        cursor = PostgresCursor(self, where_sql, params, branches, bitmap)
         if sort is not None:
             cursor.sort(sort)
         if limit is not None:
