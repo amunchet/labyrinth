@@ -2216,7 +2216,9 @@ def decline_ansible_request(request_id, inp_data=""):
 # An agent working in an Armada session hands over that session's callback
 # URL (`armada_callback`).  Each ask then also raises an Armada request, kept
 # in `armada_requests` with the URL it went to, and the human's answer
-# finishes them, which tells the agent to look again.  The URL is the only
+# finishes them, which tells the agent to look again.  Launching the last
+# thing the human owed only marks them in progress: the human is done, but the
+# agent waits on, and the run's result finishes them.  The URL is the only
 # credential for the session, so neither field is ever logged or returned.
 
 ARMADA_CALLBACK = re.compile(r"https?://[^/@\s]+/api/session-callback/[0-9a-f]{64}")
@@ -2368,12 +2370,30 @@ def post_conversation_message(conversation_id, author, kind, text="", **fields):
             except (OSError, ValueError, KeyError, requests.RequestException):
                 print("Armada request failed for conversation", conversation_id)
 
-    # The human's turn is over (as check_response counts it: a launch alone is
-    # not), so finish what was raised in Armada.  So does closing, whoever
-    # closes: the asks are dropped and nothing would finish them later.
-    elif found.get("armada_requests") and (
-        kind == "closed" or (author != "agent" and kind != "launched")
-    ):
+    # A launch is not the end of the human's turn as check_response counts it:
+    # the agent waits on for the run's result, which finishes the requests
+    # below.  But when it leaves the human owing nothing more, Armada is told
+    # the requests are in progress, so the session stops asking for them.
+    elif kind == "launched":
+        after = conversations.find_one({"conversation_id": conversation_id})
+        if not after["pending"]:
+            for entry in after.get("armada_requests") or []:
+                try:
+                    requests.patch(
+                        "{}/{}".format(entry["callback"], entry["id"]),
+                        json={"status": "in_progress"},
+                        timeout=10,
+                    ).raise_for_status()
+                except (OSError, requests.RequestException):
+                    print(
+                        "Marking an Armada request in progress failed for",
+                        conversation_id,
+                    )
+
+    # The human's turn is over, so finish what was raised in Armada.  So does
+    # closing, whoever closes: the asks are dropped and nothing would finish
+    # them later.
+    elif found.get("armada_requests") and (kind == "closed" or author != "agent"):
         for entry in swap_armada_requests(conversation_id, lambda current: []):
             try:
                 requests.delete(
