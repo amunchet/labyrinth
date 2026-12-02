@@ -25,3 +25,16 @@ The VM can't upload them yet. Since its move to pve5, its only NIC is on the iso
 - removes it again by itself after 8 hours.
 
 The first staging (c147c8d5) failed at launch, because Ansible's free-form `shell:` argument splitting choked on an apostrophe in a heredoc comment. It is restaged as 96bb693a, with the `cmd:` form throughout.
+
+## 2026-12-02 15:50 CST
+The second try of `roboguide-2-temp-lan` (run ansible_job_292d573c) did the following:
+- wrote VM 133's firewall file;
+- hot-plugged the temporary NIC with its link down;
+- then stopped, saying pve-firewall had loaded no rules for it.
+
+The cause was the playbook's own check. `iptables-save | grep -q` under `pipefail` gives a false "not ready", because grep exiting early kills `iptables-save` with SIGPIPE. Reproduced locally.
+
+Restaged as bd332dd0, which:
+- reads the rule set into a variable before grepping;
+- resumes from the half-done state: it accepts its own net1 and firewall file, and creates the revert timer only once;
+- prints firewall diagnostics if the rules really don't load.
