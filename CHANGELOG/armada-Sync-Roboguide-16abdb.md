@@ -52,3 +52,6 @@ Copied everything from VM 133 that was missing in Dropbox to `/ai/roboguide2_vm1
 Every file's SHA-256 matches on the VM, as read off it, and as read back from Dropbox. The full cell zips contain every file of the archived `.rgx` files, plus the PGTrace data the `.rgx` packing leaves out.
 
 Staged optional `roboguide-2-temp-lan-revert-now` (01759edc), to take the temporary NIC away before the timer does.
+
+## 2026-12-02 16:27 CST
+Ran `roboguide-2-temp-lan-revert-now` (ansible_job_195a057a). It hot-unplugged VM 133's temporary LAN NIC, deleted its firewall file and cancelled the 23:55 timer. roboguide-2 is back to only net0 on pve5's isolated "Roboguide Emu Network", as before. Closed Labyrinth conversation 2b731e45.
