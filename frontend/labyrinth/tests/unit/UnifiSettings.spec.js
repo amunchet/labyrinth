@@ -96,6 +96,11 @@ describe("UnifiSettings.vue", () => {
       "Enter the API key."
     );
     expect(check({ api_key: "KEY" })).toBe("");
+    expect(check({ network: false, protect: false })).toBe(
+      "Watch its UniFi Network devices, its Protect cameras, or both."
+    );
+    // An NVR runs only Protect
+    expect(check({ protect: true })).toBe("");
     expect(check({ auth: "login", username: "viewer" })).toBe(
       "Enter the local account's username and password."
     );
@@ -106,6 +111,8 @@ describe("UnifiSettings.vue", () => {
     wrapper.vm.edit(controller);
     expect(wrapper.vm.form._id).toBe("1");
     expect(wrapper.vm.form.api_key).toBe("");
+    // Saved before Network could be turned off, so it watches its Network
+    expect(wrapper.vm.form.network).toBe(true);
     // The saved key is kept, so the form is complete without one
     expect(wrapper.vm.form_problem).toBe("");
     // ... but only at the same address: a new URL needs it again

@@ -10,7 +10,9 @@ Cron runs this module every minute (cron/unifi_refresh.sh):
       own API: its official Integration API names a client's switch but never
       the port, so it cannot say what is plugged in where
     - Protect cameras come from the official Protect API with an API key, else
-      from Protect's own API with the login session
+      from Protect's own API with the login session.  A console that runs only
+      Protect (an NVR) has `network` off, and its cameras take their IP and
+      switch port from whichever controller's Network sees them
     - Snapshots are cached in Redis (`unifi:<controller id>`).  A controller
       that fails to answer keeps its last snapshot, flagged stale, and wired
       clients that drop off are remembered at their last switch port for
@@ -186,6 +188,14 @@ class UnifiClient:
             res = self.request("GET", full)
         if res.status_code != 200:
             raise UnifiError("HTTP {} from {}".format(res.status_code, path))
+        # UniFi OS answers for an application it does not run with its web page
+        if "html" in res.headers.get("Content-Type", ""):
+            raise UnifiError(
+                'UniFi Network does not run on this console: turn off "Watch its '
+                'UniFi Network devices" if it runs only Protect (an NVR)'
+                if network
+                else "UniFi Protect does not run on this console"
+            )
         try:
             body = res.json()
             return body["data"] if network else body
@@ -196,7 +206,7 @@ class UnifiClient:
 def fetch(controller, rc):
     """
     A live snapshot of a controller: its sites, the devices and clients of the
-    monitored ones, and its Protect cameras
+    monitored ones (unless `network` is off), and its Protect cameras
         - Raises UnifiError if the Network application fails; a Protect
           failure is only recorded
     """
@@ -212,90 +222,95 @@ def fetch(controller, rc):
         "sites": [],
         "protect": None,
     }
-    for site in api.get("/api/self/sites"):
-        entry = {
-            "site": site["name"],
-            "name": site.get("desc") or site["name"],
-            "monitored": site["name"] not in skipped,
-            "devices": [],
-            "clients": [],
-        }
-        snapshot["sites"].append(entry)
-        if not entry["monitored"]:
-            continue
-        path = "/api/s/{}/".format(urllib.parse.quote(site["name"], safe=""))
-
-        for d in api.get(path + "stat/device"):
-            if d.get("adopted") is False or not mac(d.get("mac")):
+    # An NVR runs only Protect
+    if controller.get("network", True):
+        for site in api.get("/api/self/sites"):
+            entry = {
+                "site": site["name"],
+                "name": site.get("desc") or site["name"],
+                "monitored": site["name"] not in skipped,
+                "devices": [],
+                "clients": [],
+            }
+            snapshot["sites"].append(entry)
+            if not entry["monitored"]:
                 continue
-            # A disconnected device keeps its last uplink in last_uplink
-            uplink = d.get("uplink") or {}
-            last = d.get("last_uplink") or {}
-            parent = mac(uplink.get("uplink_mac") or last.get("uplink_mac"))
-            entry["devices"].append(
-                {
-                    "mac": mac(d["mac"]),
-                    "name": d.get("name") or d.get("model") or mac(d["mac"]),
-                    "type": DEVICE_TYPES.get(d.get("type"), "other"),
-                    "model": d.get("model") or "",
-                    "serial": d.get("serial") or "",
-                    "version": d.get("displayable_version") or d.get("version") or "",
-                    "ip": d.get("ip") or "",
-                    "state": STATES.get(d.get("state"), "unknown"),
-                    "disabled": bool(d.get("disabled")),
-                    "last_seen": d.get("last_seen"),
-                    "uptime": d.get("uptime"),
-                    "uplink": (
-                        {
-                            "mac": parent,
-                            "port": uplink.get("uplink_remote_port")
-                            or last.get("uplink_remote_port"),
-                            "local_port": uplink.get("port_idx"),
-                            "wireless": uplink.get("type") == "wireless",
-                            "media": uplink.get("media") or "",
-                            "speed": uplink.get("speed") or None,
-                        }
-                        if parent
-                        else None
-                    ),
-                    "ports": [
-                        {
-                            "idx": p["port_idx"],
-                            "name": p.get("name") or "Port {}".format(p["port_idx"]),
-                            "up": bool(p.get("up")),
-                            "enabled": p.get("enable") is not False,
-                            "speed": p.get("speed") if p.get("up") else None,
-                            "media": p.get("media") or "",
-                            "poe": float(p.get("poe_power") or 0) or None,
-                            "uplink": bool(p.get("is_uplink")),
-                        }
-                        for p in d.get("port_table") or []
-                        if p.get("port_idx") is not None
-                    ],
-                }
-            )
+            path = "/api/s/{}/".format(urllib.parse.quote(site["name"], safe=""))
 
-        for c in api.get(path + "stat/sta"):
-            if not mac(c.get("mac")):
-                continue
-            wired = bool(c.get("is_wired"))
-            if wired:
-                uplink = {"mac": mac(c.get("sw_mac")), "port": c.get("sw_port")}
-            else:
-                uplink = {"mac": mac(c.get("ap_mac")), "port": None}
-            entry["clients"].append(
-                {
-                    "mac": mac(c["mac"]),
-                    "name": c.get("name") or c.get("hostname") or "",
-                    "ip": c.get("ip") or "",
-                    "network": c.get("network") or "",
-                    "last_seen": c.get("last_seen") or now,
-                    "active": True,
-                    "uplink": (
-                        dict(uplink, wireless=not wired) if uplink["mac"] else None
-                    ),
-                }
-            )
+            for d in api.get(path + "stat/device"):
+                if d.get("adopted") is False or not mac(d.get("mac")):
+                    continue
+                # A disconnected device keeps its last uplink in last_uplink
+                uplink = d.get("uplink") or {}
+                last = d.get("last_uplink") or {}
+                parent = mac(uplink.get("uplink_mac") or last.get("uplink_mac"))
+                entry["devices"].append(
+                    {
+                        "mac": mac(d["mac"]),
+                        "name": d.get("name") or d.get("model") or mac(d["mac"]),
+                        "type": DEVICE_TYPES.get(d.get("type"), "other"),
+                        "model": d.get("model") or "",
+                        "serial": d.get("serial") or "",
+                        "version": d.get("displayable_version")
+                        or d.get("version")
+                        or "",
+                        "ip": d.get("ip") or "",
+                        "state": STATES.get(d.get("state"), "unknown"),
+                        "disabled": bool(d.get("disabled")),
+                        "last_seen": d.get("last_seen"),
+                        "uptime": d.get("uptime"),
+                        "uplink": (
+                            {
+                                "mac": parent,
+                                "port": uplink.get("uplink_remote_port")
+                                or last.get("uplink_remote_port"),
+                                "local_port": uplink.get("port_idx"),
+                                "wireless": uplink.get("type") == "wireless",
+                                "media": uplink.get("media") or "",
+                                "speed": uplink.get("speed") or None,
+                            }
+                            if parent
+                            else None
+                        ),
+                        "ports": [
+                            {
+                                "idx": p["port_idx"],
+                                "name": p.get("name")
+                                or "Port {}".format(p["port_idx"]),
+                                "up": bool(p.get("up")),
+                                "enabled": p.get("enable") is not False,
+                                "speed": p.get("speed") if p.get("up") else None,
+                                "media": p.get("media") or "",
+                                "poe": float(p.get("poe_power") or 0) or None,
+                                "uplink": bool(p.get("is_uplink")),
+                            }
+                            for p in d.get("port_table") or []
+                            if p.get("port_idx") is not None
+                        ],
+                    }
+                )
+
+            for c in api.get(path + "stat/sta"):
+                if not mac(c.get("mac")):
+                    continue
+                wired = bool(c.get("is_wired"))
+                if wired:
+                    uplink = {"mac": mac(c.get("sw_mac")), "port": c.get("sw_port")}
+                else:
+                    uplink = {"mac": mac(c.get("ap_mac")), "port": None}
+                entry["clients"].append(
+                    {
+                        "mac": mac(c["mac"]),
+                        "name": c.get("name") or c.get("hostname") or "",
+                        "ip": c.get("ip") or "",
+                        "network": c.get("network") or "",
+                        "last_seen": c.get("last_seen") or now,
+                        "active": True,
+                        "uplink": (
+                            dict(uplink, wireless=not wired) if uplink["mac"] else None
+                        ),
+                    }
+                )
 
     if controller.get("protect"):
         try:
@@ -394,7 +409,8 @@ def link(controllers, hosts, rc):
           disabled), `clients` (connected straight to it), `downstream`
           (everything that connects through it) and `behind_offline` (a
           device upstream is offline as well)
-        - Cameras gain the site, IP and switch port of their client entry
+        - Cameras gain the site, IP and switch port of their client entry,
+          another controller's if their own console has none
     Returns (snapshots, by_host): the annotated snapshots, one per controller,
     and the UniFi entry of each matched host, by host key
     """
@@ -428,6 +444,7 @@ def link(controllers, hosts, rc):
         snapshot.update(
             _id=str(controller["_id"]),
             name=controller["name"],
+            network=controller.get("network", True),
             add_devices=controller.get("add_devices", True),
         )
         locations = {
@@ -547,6 +564,11 @@ def link(controllers, hosts, rc):
                     ),
                 )
 
+    # A camera's client entry is on its own console's Network, else on another
+    # controller's: an NVR runs only Protect, whose API gives no camera IP
+    anywhere = {}
+    for _, site, c in clients:
+        anywhere.setdefault(c["mac"], (site, c))
     for snapshot in snapshots:
         protect = snapshot["protect"] or {}
         own = {}
@@ -554,7 +576,7 @@ def link(controllers, hosts, rc):
             if s is snapshot:
                 own.setdefault(c["mac"], (site, c))
         for cam in protect.get("cameras", []):
-            site, c = own.get(cam["mac"], (None, None))
+            site, c = own.get(cam["mac"]) or anywhere.get(cam["mac"], (None, None))
             cam.update(
                 site=site["name"] if site else "",
                 location=site["location"] if site else "",

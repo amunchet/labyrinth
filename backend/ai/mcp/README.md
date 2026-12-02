@@ -261,7 +261,7 @@ A map is a floor plan image with devices placed on it. Positions are percentages
 - `mcp_get_ai_settings` / `mcp_save_ai_settings(settings_json)` - The hourly AI summary's prompt, model, recipients, subject and from name
 - `mcp_save_proxmox_cluster(cluster_json)` / `mcp_delete_proxmox_cluster(cluster_id)` - Add, update (by `_id`) or delete a cluster
 - `mcp_get_aws_settings` / `mcp_save_aws_account(account_json)` / `mcp_delete_aws_account(account_id)` - AWS accounts and EC2 alert recipients
-- `mcp_list_unifi_controllers` / `mcp_save_unifi_controller(controller_json)` / `mcp_delete_unifi_controller(controller_id)` - UniFi consoles
+- `mcp_list_unifi_controllers` / `mcp_save_unifi_controller(controller_json)` / `mcp_delete_unifi_controller(controller_id)` - UniFi consoles (`"network": false` for one that runs only Protect, such as an NVR)
 
 Secrets are write-only: the Proxmox token secret, AWS keys and UniFi key/password can be set, never read back, and a blank one on update keeps the saved one.
 

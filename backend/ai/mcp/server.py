@@ -979,8 +979,10 @@ async def mcp_save_unifi_controller(controller_json: str) -> Dict[str, Any]:
     """
     Add or update (with "_id") a UniFi console or Network application:
     {"name", "url" (scheme://host[:port]), "auth": "api_key" | "login",
-    "api_key" or "username" + "password", "protect", "add_devices",
-    "verify_ssl", "sites": [{"site", "location", "monitor"}]}.  On an update,
+    "api_key" or "username" + "password", "network" (default true; false for
+    a console that runs only Protect, such as an NVR), "protect",
+    "add_devices", "verify_ssl", "sites": [{"site", "location", "monitor"}]}.
+    At least one of network/protect must be on.  On an update,
     fields left out keep their values and a blank secret keeps the saved one,
     unless the URL changes.
     """

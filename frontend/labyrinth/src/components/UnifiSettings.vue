@@ -52,6 +52,9 @@
               />
             </b-form-group>
           </template>
+          <b-form-checkbox v-model="form.network"
+            >Watch its UniFi Network devices</b-form-checkbox
+          >
           <b-form-checkbox v-model="form.protect"
             >Watch its Protect cameras</b-form-checkbox
           >
@@ -81,9 +84,15 @@
       <b-card class="mt-3 help" title="Setting up">
         <p>
           <strong>API key</strong> (UniFi OS consoles: Dream Machine, Cloud
-          Gateway, Dream Router, Cloud Key Gen2+, NVR): in UniFi Network, go to
-          Settings → Control Plane → Integrations and create a key. It has the
-          rights of the admin who creates it.
+          Gateway, Dream Router, Cloud Key Gen2+, NVR): in the console's
+          settings, go to Control Plane → Integrations and create a key. It has
+          the rights of the admin who creates it.
+        </p>
+        <p>
+          <strong>NVR</strong> (a console that runs only Protect): turn off
+          "Watch its UniFi Network devices". Protect does not say which IP or
+          switch port a camera has, so its cameras take them, and their
+          location, from the controller whose Network sees them.
         </p>
         <p>
           <strong>Local account</strong> (also the self-hosted Network
@@ -116,6 +125,7 @@
             <small class="text-muted mr-auto"
               >{{ controller.url }} ·
               {{ controller.auth == "api_key" ? "API key" : "local account" }}
+              <span v-if="controller.network !== false"> · Network</span>
               <span v-if="controller.protect"> · Protect</span></small
             >
             <b-button size="sm" variant="link" @click="edit(controller)"
@@ -129,8 +139,12 @@
               >Delete</b-button
             >
           </div>
+          <div v-if="controller.network === false" class="text-muted small">
+            Protect only: its cameras take their location from the controller
+            whose Network sees them.
+          </div>
           <div
-            v-if="!(sites[controller._id] || []).length"
+            v-else-if="!(sites[controller._id] || []).length"
             class="text-muted small"
           >
             Its sites appear here once it has been checked.
@@ -183,6 +197,7 @@ const emptyForm = () => ({
   has_api_key: false,
   has_password: false,
   saved_url: "",
+  network: true,
   protect: false,
   add_devices: true,
   verify_ssl: false,
@@ -230,6 +245,9 @@ export default {
       }
       if (!/^https?:\/\/[^/\s]+\/?$/.test(form.url.trim())) {
         return "The URL is just the address, like https://192.168.1.1";
+      }
+      if (!form.network && !form.protect) {
+        return "Watch its UniFi Network devices, its Protect cameras, or both.";
       }
       let again =
         form._id && !this.keeps_secrets ? " again for the new URL" : "";
