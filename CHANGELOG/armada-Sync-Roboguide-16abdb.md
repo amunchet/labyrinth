@@ -38,3 +38,17 @@ Restaged as bd332dd0, which:
 - reads the rule set into a variable before grepping;
 - resumes from the half-done state: it accepts its own net1 and firewall file, and creates the revert timer only once;
 - prints firewall diagnostics if the rules really don't load.
+
+## 2026-12-02 16:20 CST
+The resumable `roboguide-2-temp-lan` run (ansible_job_fb5b761d) succeeded. Its firewall check found the rules, and VM 133 got 192.168.9.54 on a temporary NIC that passes only the Roboguide MCP port. The NIC is due to be removed at 23:55 CST.
+
+Copied everything from VM 133 that was missing in Dropbox to `/ai/roboguide2_vm133_sync_20261202/` (21 zips, 846 MB, with README and SHA256SUMS):
+- R39_TD_Sim;
+- the 8 Moonshot_Sanding_mcpverify cells;
+- full zips of Moonshot_Sanding and R39_OSFG_Sanding;
+- the RoboguideMCP work folders (backups, staging, controller, logs);
+- the CorelDRAW work: Colt Python scroll / Country Guitar / Leaf Scroll art, `.cdr` files and `C:\CorelDrawMCP\work`.
+
+Every file's SHA-256 matches on the VM, as read off it, and as read back from Dropbox. The full cell zips contain every file of the archived `.rgx` files, plus the PGTrace data the `.rgx` packing leaves out.
+
+Staged optional `roboguide-2-temp-lan-revert-now` (01759edc), to take the temporary NIC away before the timer does.
