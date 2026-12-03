@@ -67,3 +67,16 @@ From Dropbox, copied over the Roboguide MCP (17 files, every SHA-256 checked aga
 The MCP now lists the same 24 cells as roboguide-2. R39_OSFG_Sanding, R39_TD_Sim and Moonshot_Sanding pass `cell_validate`, and the OS FG cell's 43 restorable backups are there.
 
 Network: roboguide-3 is now static 10.1.1.135/24 (gateway 10.1.1.1, DNS 192.168.10.101, the values development-caddy's DHCP gave it at .137). The MCP answers there at the configured address. The network is now classed Private instead of Public, so the installer's MCP firewall rule (Domain/Private) applies. 10.1.1.135 is inside development-caddy's dhcpd pool with no reservation, as it was for roboguide-2.
+
+## 2026-12-02 18:10 CST
+Updated the Roboguide MCP on roboguide-3 from its 10/01 build (8702cf5, plus patches made by hand) to c935a0f, the build roboguide-2 runs. This is the first build that can update itself.
+- The CI artifact roboguide-2 was installed from had expired, so the bundle was rebuilt from the same commit (amunchet/roboguide-mcp build-bundle run 46996432519). Its tray job failed twice, on the push-update round trip's "old tree (prev-*) not deleted" check: the test looks for the deleted tree as soon as the helper reports `result ok`, before the helper has deleted it. The third run of the whole workflow passed.
+- Followed the manual first-install steps in the bundle's `windows/README.md`, using a script on the VM:
+  - checked the zip and all 5744 bundle files against the build's `BUNDLE_FILES.sha256`;
+  - stopped the tray and server;
+  - swapped the bundle in, keeping `config.toml` (bearer token unchanged) and `work`;
+  - ran `install_startup.ps1 -StartNow`.
+- The old bundle is in `C:\RoboguideMCP\prev-8702cf5-20261202`.
+- At 10.1.1.135:8765 the server reports build c935a0f (CI, not dirty). It has 169 tools, including `server_update_*`, so later builds can be pushed with `push_update.py` instead of through the console.
+- `server_update_status` shows the Startup shortcut (RoboguideMCPTray.exe at logon) as ok. The firewall rule is re-created for the new python.
+- The tray and server are running from the bundle folder, and all 24 cells are listed.
