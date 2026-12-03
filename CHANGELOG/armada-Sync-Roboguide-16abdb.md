@@ -85,3 +85,10 @@ Updated the Roboguide MCP on roboguide-3 from its 10/01 build (8702cf5, plus pat
 ROBOGUIDE on roboguide-3 is not registered: it shows FANUC's "Evaluation License" box ("licensed for evaluation only on this PC. After the trial period has expired, the program will not run") on every start, until someone registers it with a FANUC licence via Help->Register.
 - The box held up the "Update Colt FG Robot Program" session while it opened R39_TD_Sim. The Roboguide MCP refuses to press licence buttons itself.
 - With the user's go-ahead, I clicked OK on the VM console, leaving "Don't show this again" unticked. The cell then loaded, and its virtual controller cold-started normally (SYST-026).
+
+## 2026-12-02 19:59 CST
+On roboguide-3, after the "Evaluation License" box, ROBOGUIDE's start-up also shows two more boxes:
+- "Transfer License": informational, its only button is OK, and it transfers nothing. I clicked OK on the console for the "Update Colt FG Robot Program" session. The MCP rates it `nag_unsafe` and will not press it.
+- "Show Tutorial": an ordinary nag the MCP answers itself, so I left it to that session.
+
+Unless someone ticks "Don't show this again", both boxes will appear on every start.
