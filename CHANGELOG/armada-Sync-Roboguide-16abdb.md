@@ -80,3 +80,8 @@ Updated the Roboguide MCP on roboguide-3 from its 10/01 build (8702cf5, plus pat
 - At 10.1.1.135:8765 the server reports build c935a0f (CI, not dirty). It has 169 tools, including `server_update_*`, so later builds can be pushed with `push_update.py` instead of through the console.
 - `server_update_status` shows the Startup shortcut (RoboguideMCPTray.exe at logon) as ok. The firewall rule is re-created for the new python.
 - The tray and server are running from the bundle folder, and all 24 cells are listed.
+
+## 2026-12-02 19:57 CST
+ROBOGUIDE on roboguide-3 is not registered: it shows FANUC's "Evaluation License" box ("licensed for evaluation only on this PC. After the trial period has expired, the program will not run") on every start, until someone registers it with a FANUC licence via Help->Register.
+- The box held up the "Update Colt FG Robot Program" session while it opened R39_TD_Sim. The Roboguide MCP refuses to press licence buttons itself.
+- With the user's go-ahead, I clicked OK on the VM console, leaving "Don't show this again" unticked. The cell then loaded, and its virtual controller cold-started normally (SYST-026).
