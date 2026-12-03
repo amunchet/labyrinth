@@ -92,3 +92,11 @@ On roboguide-3, after the "Evaluation License" box, ROBOGUIDE's start-up also sh
 - "Show Tutorial": an ordinary nag the MCP answers itself, so I left it to that session.
 
 Unless someone ticks "Don't show this again", both boxes will appear on every start.
+
+## 2026-12-02 20:05 CST
+ROBOGUIDE's start-up boxes on roboguide-3 no longer block the Roboguide MCP. The user will transfer the FANUC licence by hand.
+- Once the Colt FG session had closed ROBOGUIDE, I started it once with a throwaway `_mcp_verify` Moonshot copy, ticked "Don't show this again" on "Evaluation License" and "Transfer License", and closed it without saving.
+- RGCore's user.config now has `HiddenNagboxes` = `PayloadSettingChangeAck,ObjectQuality,ShowTutorial,ShowSimPROEvaluation,ShowTransfer`.
+- The evaluation box's key is `ShowSimPROEvaluation`, which is missing from the MCP's design notes.
+- The trial itself is still running: the title bar reads "HandlingPRO - Evaluation - (30 days left)" as of 12/2, so it ends around 2027-01-01 unless the licence is transferred.
+- The MCP's host-test cell (MCP_HostTest\MCP_HT_WCE) can't open on roboguide-3: its controller needs FRVRC V7.70, and only V8.30 is installed.
