@@ -31,3 +31,9 @@ I moved the unplugged "MCP Private" adapter (BC:24:11:3C:E6:2A) from static
 when it is plugged back in. UAC asked for consent only. The persistent store
 now holds 10.1.2.4/24 alone, still with no gateway or DNS. The adapter stays
 disconnected, and the LAN adapter (192.168.9.73) is unchanged.
+
+## 2026-12-06 02:27 CST
+Read-only check of the `foba` MCP after Hammy pointed the foba-mcp route at
+VM 130 (10.1.2.4:8768). It connects and offers 67 tools. get_version reports
+foba-mcp 0.1.0, commit 8dee836, built 2026-11-18, and kb_list returns 6
+knowledge documents. Nothing was launched or changed.
