@@ -13,8 +13,8 @@ still sees only the 1000 most common ports.
 
 ## Proposal in one paragraph
 
-A small `remote-scanner` container on a South LXC runs **the finder's own scan
-code** against the subnets assigned to it, over the local LAN, and POSTs each
+A small `remote-scanner` container on CT 106 at South runs **the finder's own
+scan code** against the subnets assigned to it, over the local LAN, and POSTs each
 subnet's raw results to the main server. The server then does exactly what the
 finder does today with them: it reconciles the host records and records the
 `open_ports` metric. The main finder skips every subnet that has a remote
@@ -22,7 +22,7 @@ scanner assigned. Only a few KB per scan cross the tunnel, not millions of
 probes.
 
 ```
-South LXC                                        North (main Labyrinth)
+South, CT 106                                    North (main Labyrinth)
 remote-scanner --GET  /api/remote_scan/config--> backend: "south"'s subnets + limits (also the heartbeat)
   nmap on LAN  --POST /api/remote_scan/result--> backend: validate -> reconcile_hosts -> open_ports -> Redis -> bulk_insert
                                                  finder:  skips subnets with remote_scanner set
@@ -51,10 +51,26 @@ remote-scanner --GET  /api/remote_scan/config--> backend: "south"'s subnets + li
   could ever show as stale. That quirk already exists today.
 - **Push auth today**: Telegraf agents POST `/api/metrics/` (metrics-go) with
   `Authorization: <TELEGRAF_KEY>`; the MCP server has its own `MCP_KEY`.
-- **"Lighthouse"** is not in this repo, its history, or the owner's GitHub
-  repos. This design assumes it means "an agent at a remote site pushes to the
-  main server over HTTPS with a pre-shared key", which is the Telegraf pattern
-  (see open question 1).
+
+## Prior art: lighthouse
+
+"Lighthouse" is Labyrinth's 2022 headless-agent mode, `docker-compose-agent.yml`
+(fb67c2a and 3682e7e, 18 Oct 2022): a backend and Redis at the remote site,
+with no database of its own. Its `bulk_insert` wrote straight into the
+**main** database (Mongo at the time) and tagged every metric
+`agent_name = socket.gethostname()`, so the main server could tell which site
+a metric came from.
+
+One still runs at South: CT 106 `labyrinth-lighthouse` (192.168.0.155), a
+whole stack from 1c95ea3 (28 Oct 2024). It is broken: its Redis is in a
+restart loop, and the main server has since moved to Postgres.
+
+This design is the modern version of the same idea. The remote site still
+does the work locally and sends the results home, but over HTTPS to an
+endpoint that holds a key scoped to its own subnets, instead of with database
+credentials. It keeps lighthouse's `agent_name` idea: remote results are
+tagged with the scanner's name (section 3). The new scanner replaces the old
+stack on CT 106 (section 6).
 
 ## Design
 
@@ -74,10 +90,11 @@ remote-scanner --GET  /api/remote_scan/config--> backend: "south"'s subnets + li
 - Give it **its own image** rather than the backend image with a mode flag.
   `remote-scanner/Dockerfile` holds Python, nmap, `python-nmap`, `xmltodict`
   and `requests`, with a hash-locked `requirements.in`/`.txt` like the other
-  images. The backend image carries Ansible, Telegraf, database drivers and the
-  whole API, and the South box should hold nothing that can reach the
-  database. Both images build from the same repo and the same `scanner.py`,
-  so the two scanners can't drift apart.
+  images, built on a `-slim` Python base. The backend image carries Ansible,
+  Telegraf, database drivers and the whole API; the South box should hold
+  nothing that can reach the database, and its Proxmox node is short on
+  memory. Both images build from the same repo and the same `scanner.py`, so
+  the two scanners can't drift apart.
 - If the server can't be reached, the scanner keeps scanning with its last
   config (cached on a volume). It keeps only the newest result per subnet on
   disk and retries with backoff. A newer scan supersedes an older one, so there
@@ -136,6 +153,13 @@ gets `remote_scanner: "south"`. `GET /api/remote_scan/config` returns
   `finished_at`, clamped to now, so a late retry can't make old data look
   fresh. A result older than the last one accepted is dropped with 200
   "superseded".
+- **Origin tag**, following lighthouse: the server sets
+  `tags.agent_name = "<scanner name>"` (e.g. `south`) on the `open_ports`
+  metric. `bulk_insert` currently overwrites `agent_name` with its own
+  hostname for every metric; it changes to keep a value that is already set.
+  The tag changes a South host's series, but the dashboard picks the newest
+  metric by timestamp, and the finder's last row simply ages out of
+  `metrics-latest`, so there is no gap.
 
 ### 4. The per-subnet flag and the finder skip
 
@@ -169,28 +193,69 @@ one about 10 h later: one alert per host, with no hint of the cause. So:
   pinging South from North every minute, which is ICMP only and unchanged by
   this work.
 
-### 6. Packaging and deployment at South
+### 6. Packaging and deployment on CT 106
 
-- `docker-compose-remote-scanner.yml` at the repo root defines one service:
-  `network_mode: host` (so nmap sees the LAN directly and gets real MAC
-  addresses on the LXC's own VLAN), `cap_add: [NET_RAW, NET_ADMIN]` for the
-  ICMP sweep, `restart: always`, a small volume for the cached config and
-  pending results, and the `.env` above.
-- The LXC: Debian or Ubuntu with Docker (`nesting=1`, plus `keyctl=1` if
-  unprivileged); 1 vCPU and 512 MB are plenty. It must reach both South /24s
-  and reach the main server over HTTPS. Going through the tunnel is fine,
-  because uploads are KB, not probes.
-- Install: clone the repo, fill in `.env`, then
-  `docker compose -f docker-compose-remote-scanner.yml up -d --build`. To
-  update: `git pull` and rebuild, or later an Ansible playbook through
-  Conversations.
-- Rollout:
-  1. Ship the server side. It does nothing until a subnet is assigned.
-  2. Set `REMOTE_SCAN_KEYS` on the backend and start the scanner.
-  3. Assign only `192.168.1` and compare its hosts and ports with the finder's
-     last results for a day.
-  4. Assign `192.168.0`.
-  5. Decide whether to lift the 10 pps / top-1000 limits (question 4).
+**The box.** CT 106 `labyrinth-lighthouse` on South's `pve` node:
+unprivileged Ubuntu 20.04 with `nesting=1` and Docker installed, 2 cores,
+4 GB RAM, 5 GB disk free, starts on boot. It sits on `vmbr0` as
+192.168.0.155/22, so 192.168.0.0-192.168.3.255 are on-link and **both South
+/24s are local layer 2**. The scanner therefore gets real MAC addresses for
+every host. Running as root on a local segment, nmap's discovery sweep uses
+ARP, so it also finds hosts that drop ping. The box needs HTTPS out to the
+main server; the tunnel is fine for that, because uploads are KB, not probes.
+
+**The compose file.** `docker-compose-remote-scanner.yml` at the repo root
+defines one service:
+
+- `network_mode: host`, so nmap sees the LAN rather than a Docker bridge
+- `cap_add: [NET_RAW, NET_ADMIN]` for raw-socket discovery
+- `restart: always`
+- `mem_limit: 256m`, as a guard on a node that is short on memory
+- a small volume for the cached config and pending results
+- the `.env` from section 2
+
+It listens on no port, so it can run beside the old stack during the
+switch-over.
+
+**Steps.**
+
+1. Merge and deploy the server side at North. It does nothing until a subnet
+   is assigned. Add `REMOTE_SCAN_KEYS=south=<secret>` to the backend's
+   environment and restart the backend.
+2. On CT 106, clone the current repo into a **new** directory, such as
+   `/opt/labyrinth-scanner` (with a read-only deploy key if the repo is
+   private). The old stack's 2024 checkout stays untouched until it is
+   removed.
+3. Write `.env` (`chmod 600`) with `LABYRINTH_URL`, `REMOTE_SCAN_NAME=south`
+   and `REMOTE_SCAN_KEY`. Then run
+   `docker compose -f docker-compose-remote-scanner.yml up -d --build`, or
+   `docker-compose` if that is what the box's Docker provides.
+4. Check the scanner's log for a successful config fetch, which is its
+   heartbeat.
+5. Assign `192.168.1` to `south`. Its first result should land within
+   minutes. Compare its hosts and ports with the finder's last results, and
+   confirm that no duplicate hosts appeared.
+6. After a day without trouble, assign `192.168.0`.
+7. The scanner counts as **verified** once both subnets have reported on
+   schedule for a day, with no duplicate hosts, no Remote Scan alerts, and no
+   tunnel drops. Then decide whether to lift the 10 pps / top-1000 limits
+   (open question 4).
+8. **Retire the old stack.**
+   1. Check its proxy log for Telegraf agents that still post to
+      192.168.0.155, and repoint them at North. With its Redis down they are
+      probably losing data already.
+   2. In its checkout directory, run
+      `docker compose -f docker-compose-agent.yml down`, or the same command
+      with whichever file it was started from.
+   3. Remove its images and volumes. `docker image prune -a` keeps the
+      scanner's image, because it is in use.
+   4. Delete the old checkout a week later.
+   5. Optionally lower CT 106 to 1 GB of RAM to give memory back to `pve`.
+9. In a follow-up PR, remove `docker-compose-agent.yml` from the repo: nothing
+   else uses it, and it cannot work against Postgres.
+
+Rollback at any step: clear the subnet's `remote_scanner` field, and the main
+finder takes the subnet back with the tunnel limits still set.
 
 ### 7. Tests
 
@@ -201,7 +266,9 @@ one about 10 h later: one alert per host, with no hint of the cause. So:
   - rejected without echoing input: unassigned subnet (403), IP outside the
     subnet, oversized or malformed payload
   - happy path: hosts are created or updated, and `open_ports` is queued with
-    the scan's timestamp
+    the scan's timestamp and `agent_name` set to the scanner's name
+  - `bulk_insert` keeps an `agent_name` that is already set, and still fills
+    it in when it is missing
   - a superseded result is dropped
   - config returns only assigned, non-`do_not_scan` subnets and records the
     heartbeat
@@ -209,9 +276,10 @@ one about 10 h later: one alert per host, with no hint of the cause. So:
   - `problems()` covers offline, overdue and none
   - **the first remote scan over today's South records creates no
     duplicates.** Those hosts are keyed by IP, because nmap saw no MACs through
-    the tunnel, but the local scan will see real MACs. `reconcile_hosts` should
-    fall through to the IP match and keep the existing keys; a test must prove
-    it.
+    the tunnel, but CT 106 is on both /24s at layer 2 and will see every real
+    MAC. `reconcile_hosts` should fall through to the IP match and keep the
+    existing keys, and a test must prove it. Re-keying South hosts to their
+    MACs would be a separate decision, because Telegraf configs carry the key.
 - **`remote_scanner.py`** (nmap and HTTP mocked): it uploads, retries, keeps
   only the newest pending result, and keeps running on its cached config while
   the server is down.
@@ -227,13 +295,13 @@ About 1,000-1,200 lines including about 450 lines of tests:
 | `scanner.py` (moved from `finder.py`) | ~150 |
 | `remote_scan.py` and its routes | ~250 |
 | `remote_scanner.py` | ~200 |
-| Finder skip and watcher hook | ~30 |
+| Finder skip, watcher hook, `bulk_insert` tag | ~35 |
 | Frontend | ~80 |
 | Dockerfile, lock file, compose | ~60 |
 | README and CLAUDE.md | short |
 
-That is one PR and roughly 1-2 days of agent work, plus setting up the South
-LXC.
+That is one PR and roughly 1-2 days of agent work, plus the switch-over on
+CT 106. Removing `docker-compose-agent.yml` is a separate small follow-up.
 
 ## Alternatives considered
 
@@ -242,16 +310,16 @@ LXC.
   be recorded, so discovery at South would stop.
 - **A full Labyrinth stack at South, synced to North.** Much heavier, and it
   creates two sources of truth.
-- **The scanner writes to North's Postgres over the tunnel.** That puts
-  database credentials at South, skips validation, and spends the connection
-  budget.
+- **The scanner writes to North's Postgres over the tunnel**, as lighthouse
+  did with Mongo. That puts database credentials at South, skips validation,
+  and spends the connection budget.
 
 ## Open questions for the owner
 
-1. What is "lighthouse"? If it has a protocol or token scheme worth copying,
-   the design can follow it. This design assumes a Telegraf-style push.
-2. Which LXC at South, and on which VLAN(s)? A leg on both /24s gives real MACs
-   for both; otherwise one subnet is routed and keyed by IP as now.
+1. ~~What is "lighthouse"?~~ **Answered**: the 2022 headless-agent mode; see
+   "Prior art: lighthouse".
+2. ~~Which LXC at South, and on which VLAN(s)?~~ **Answered**: CT 106, on
+   192.168.0.155/22, so both /24s are local layer 2; see section 6.
 3. Which URL should the scanner use: the tunnel (internal name, Caddy internal
    CA) or the public domain?
 4. Once the scan runs locally, should South's 10 pps / top-1000 caps go, so
