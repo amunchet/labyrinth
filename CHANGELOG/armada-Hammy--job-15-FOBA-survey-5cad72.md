@@ -23,3 +23,11 @@ exists anyway. No outside request reached the server, so the block is
 upstream of the guest (likely the Proxmox VM firewall), or the probe came
 before the server started at logon. The unplugged net1 still has a static
 10.1.2.2/24, which would collide with VM 133. No changes made.
+
+## 2026-12-06 02:25 CST
+Hammy asked for a change, and the owner confirmed it in this session. On VM 130
+I moved the unplugged "MCP Private" adapter (BC:24:11:3C:E6:2A) from static
+10.1.2.2/24 to 10.1.2.4/24, so it no longer collides with the Corel PC (VM 133)
+when it is plugged back in. UAC asked for consent only. The persistent store
+now holds 10.1.2.4/24 alone, still with no gateway or DNS. The adapter stays
+disconnected, and the LAN adapter (192.168.9.73) is unchanged.
