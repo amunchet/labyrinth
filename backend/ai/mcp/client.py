@@ -714,7 +714,11 @@ class LabyrinthClient:
     def get_dashboard(self, subnet: str = "", problems_only: bool = False) -> List:
         """Each subnet's groups and hosts with every service's judged state"""
         states = {True: "ok", False: "failing", -1: "stale"}
-        shown = {"failing", "stale"} if problems_only else {"ok", "failing", "stale"}
+
+        def state_of(service):
+            # A name with no service definition is "undefined service"
+            return service.get("reason") or states.get(service["state"], "failing")
+
         retval = []
         for found in call(serve.dashboard):
             if subnet and found.get("subnet") != subnet:
@@ -728,13 +732,10 @@ class LabyrinthClient:
                         "ip": host.get("ip", ""),
                         "monitor": host.get("monitor", False),
                         "services": [
-                            {
-                                "name": x["name"],
-                                "state": states.get(x["state"], "failing"),
-                            }
+                            {"name": x["name"], "state": state_of(x)}
                             for x in host.get("services") or []
                             if isinstance(x, dict)
-                            and states.get(x["state"], "failing") in shown
+                            and not (problems_only and state_of(x) == "ok")
                         ],
                     }
                     for host in group["hosts"]

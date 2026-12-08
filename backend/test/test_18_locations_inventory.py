@@ -648,6 +648,90 @@ def test_inventory_locations_and_proxmox(setup, monkeypatch):
     assert guests["orphan"]["host_key"] == ""
 
 
+def test_inventory_proxmox_links_across_clusters(setup, monkeypatch):
+    """
+    Node names and vmids repeat across clusters: a host linked explicitly but
+    naming no cluster claims only one no other cluster has, and an explicitly
+    linked host is never matched by its hostname instead
+    """
+    fake_dashboard(monkeypatch, [])
+    # Both clusters have a node "pve" and a vmid 101
+    make_host(ip="10.0.5.1", mac="NODE", proxmox_node="pve")
+    make_host(ip="10.0.5.2", mac="AMBIGUOUS", proxmox_vmid=101)
+    make_host(ip="10.0.5.3", mac="UNIQUE", proxmox_vmid=202)
+    # Linked to prod's 101, and named like lab's VM 500
+    make_host(
+        ip="10.0.5.4", mac="WEB", host="web01", proxmox_vmid=101, proxmox_cluster="prod"
+    )
+    # Linked to a vmid that is gone, and named like lab's VM 303
+    make_host(ip="10.0.5.5", mac="GONE", host="db01", proxmox_vmid=999)
+
+    for name, guests in (
+        ("prod", [{"id": 101, "name": "web01"}]),
+        (
+            "lab",
+            [
+                {"id": 101, "name": "test01"},
+                {"id": 202, "name": "build"},
+                {"id": 303, "name": "db01"},
+                {"id": 500, "name": "web01"},
+            ],
+        ),
+    ):
+        cluster = {"name": name, "host": "10.0.0.10"}
+        cluster["_id"] = db["proxmox_clusters"].insert_one(dict(cluster)).inserted_id
+        proxmox_helper.set_cached_proxmox_disk_data(
+            cluster,
+            {"nodes": [{"name": "pve", "vms": guests, "containers": []}]},
+            redis_client=rc,
+        )
+
+    data, devices = get_inventory()
+    linked = {k: v["_live"]["proxmox"] for k, v in devices.items()}
+    assert linked["NODE"] is None
+    assert linked["AMBIGUOUS"] is None
+    assert (linked["UNIQUE"]["cluster"], linked["UNIQUE"]["vmid"]) == ("lab", 202)
+    assert (linked["WEB"]["cluster"], linked["WEB"]["vmid"]) == ("prod", 101)
+    assert linked["GONE"] is None
+
+    guests = {
+        (tree["cluster"], guest["vmid"]): guest["host_key"]
+        for tree in data["proxmox"]
+        for node in tree["nodes"]
+        for guest in node["guests"]
+    }
+    assert guests == {
+        ("prod", 101): "WEB",
+        ("lab", 101): "",
+        ("lab", 202): "UNIQUE",
+        ("lab", 303): "",
+        ("lab", 500): "",
+    }
+
+
+def test_undefined_service_is_unknown_not_failing(setup):
+    """
+    A host service name with no service definition is a misconfiguration:
+    the dashboard marks it unknown (-1) with a reason instead of failing (so
+    the AI alerts leave it out), and the inventory counts it as a warning
+    """
+    make_host(ip="10.0.0.5", mac="AA", group="servers", monitor=True, services=["apt"])
+    rc.delete("dashboard_time")
+
+    [subnet] = json.loads(unwrap(serve.dashboard)()[0])
+    [service] = subnet["groups"][0]["hosts"][0]["services"]
+    assert (service["state"], service["reason"]) == (-1, "undefined service")
+    assert service["latest_metric"] is None
+    # Cached together with its build time, which the AI alerts check
+    assert json.loads(rc.get("dashboard")) == [subnet]
+    assert time.time() - float(rc.get("dashboard_time")) < 60
+
+    _, devices = get_inventory()
+    live = devices["AA"]["_live"]
+    assert (live["services"]["failed"], live["services"]["warning"]) == (0, 1)
+    assert live["status"] == "warning"
+
+
 def test_inventory_proxmox_cache_miss(setup, monkeypatch):
     """Without cached Proxmox data the inventory says so instead of querying live"""
     fake_dashboard(monkeypatch, [])

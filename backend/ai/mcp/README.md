@@ -211,7 +211,7 @@ which `common/auth.py` requires at import) as `-e` flags.
 - `mcp_delete_metric(metric_id)` - Delete one latest-metric row
 - `mcp_get_telegraf_config(host, raw)` / `mcp_save_telegraf_config(host, config_toml)` - A host's saved Telegraf config (TOML, or parsed) / write one (checked to parse)
 - `mcp_list_uploads(file_type)` - Uploaded file names of one type (ssh, totp, become, telegraf, ansible, other)
-- `mcp_get_dashboard(subnet, problems_only)` - Every host's services judged `ok`/`failing`/`stale`, as the dashboard and watcher see them
+- `mcp_get_dashboard(subnet, problems_only)` - Every host's services judged `ok`/`failing`/`stale`, as the dashboard and watcher see them (`undefined service` for a name with no service definition)
 - `mcp_get_scan_output` - The finder's latest nmap output per subnet
 
 ### Subnets and Groups

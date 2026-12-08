@@ -2731,6 +2731,7 @@ def dashboard(val="", report=False, flapping_delay=1300):
         service_results = {}
         for service in host["services"]:
             or_clause = []
+            reason = ""
 
             if service.strip() == "open_ports" or service.strip() == "closed_ports":
                 latest_metric = find_metric("open_ports", host)
@@ -2762,7 +2763,12 @@ def dashboard(val="", report=False, flapping_delay=1300):
                     else:
                         result = mc.judge(latest_metric, found_service)
                 else:
-                    result = False
+                    # No definition by this name: a misconfiguration, not a
+                    # failing host. Shown as unknown (-1, like a stale metric)
+                    # so the AI alerts never count it as a failure
+                    latest_metric = None
+                    result = -1
+                    reason = "undefined service"
 
             # Alerting section - this code is tested elsewhere
             if (
@@ -2779,7 +2785,9 @@ def dashboard(val="", report=False, flapping_delay=1300):
 
                 host_name = host["host"] or host["ip"] or host["mac"]
 
-                if result == -1:
+                if reason:
+                    summary = "No service definition matches this service name."
+                elif result == -1:
                     summary = "No metric received in the window expected."
                 else:
                     summary = "A service failed the metric check. | {} | {}".format(
@@ -2838,6 +2846,8 @@ def dashboard(val="", report=False, flapping_delay=1300):
                 "found_service": found_service,
                 "latest_metric": latest_metric,
             }
+            if reason:
+                service_results[service]["reason"] = reason
         for item in service_results:
             host["services"] = [service_results[x] for x in service_results]
 
@@ -2878,8 +2888,13 @@ def dashboard(val="", report=False, flapping_delay=1300):
         not rc.get("dashboard_time")
         or time.time() - float(rc.get("dashboard_time")) > 5
     ):
-        rc.set("dashboard", json.dumps(subnets, default=str))
-        rc.set("dashboard_time", str(time.time()))
+        # Together, so readers (the AI alerts) can tell how old the dashboard is
+        rc.mset(
+            {
+                "dashboard": json.dumps(subnets, default=str),
+                "dashboard_time": str(time.time()),
+            }
+        )
     return json.dumps(subnets, default=str), 200
 
 
@@ -3319,7 +3334,9 @@ def inventory():
           reachability for what it covers: offline there means down, connected
           means up even when pings go unanswered
         - `proxmox` is the cached node -> VM/LXC tree, with nodes and guests matched
-          to hosts by explicit proxmox_node/proxmox_vmid, else by short hostname
+          to hosts by explicit proxmox_node/proxmox_vmid (in the host's
+          proxmox_cluster, or with none set, in the only cluster that has that
+          node/vmid), else by short hostname among hosts with neither set
     """
     labyrinth = db["labyrinth"]
     hosts = list(labyrinth["hosts"].find({}))
@@ -3332,28 +3349,55 @@ def inventory():
     explicit = {"proxmox_node": {}, "proxmox_vmid": {}}
     for host in hosts:
         host["_live"] = {"key": host["mac"], "proxmox": None, "parent": ""}
-        if short_name(host.get("host")):
+        linked = [x for x in explicit if host.get(x) not in ("", None)]
+        for field in linked:
+            explicit[field].setdefault(str(host[field]), []).append(host)
+        # A host linked explicitly is never matched by its name instead
+        if short_name(host.get("host")) and not linked:
             by_name.setdefault(short_name(host.get("host")), host)
-        for field in explicit:
-            if host.get(field) not in ("", None):
-                explicit[field].setdefault(str(host[field]), []).append(host)
 
     rc = redis.Redis(host=os.environ.get("REDIS_HOST") or "redis")
 
     # Proxmox: physical nodes and the VMs/LXCs on them, from the refresh cache
+    clusters = [
+        (
+            cluster,
+            proxmox_helper.get_cached_proxmox_disk_data(cluster, redis_client=rc)
+            or {"error": "No cached Proxmox data yet"},
+        )
+        for cluster in labyrinth["proxmox_clusters"].find({})
+    ]
+    # How many clusters have each node name and vmid: both repeat across
+    # clusters (vmids start at 100, nodes are often just "pve")
+    clusters_with = {"proxmox_node": {}, "proxmox_vmid": {}}
+    for _, payload in clusters:
+        in_cluster = {"proxmox_node": set(), "proxmox_vmid": set()}
+        for node in payload.get("nodes") or []:
+            in_cluster["proxmox_node"].add(str(node.get("name")))
+            for guest in (node.get("vms") or []) + (node.get("containers") or []):
+                in_cluster["proxmox_vmid"].add(str(guest.get("id")))
+        for field, values in in_cluster.items():
+            for value in values:
+                clusters_with[field][value] = clusters_with[field].get(value, 0) + 1
+
     proxmox = []
-    for cluster in labyrinth["proxmox_clusters"].find({}):
-        cluster_names = {"", str(cluster["_id"]), str(cluster.get("name"))}
+    for cluster, payload in clusters:
+        cluster_names = {str(cluster["_id"]), str(cluster.get("name"))}
 
         def match(field, value, name):
-            for host in explicit[field].get(str(value), []):
-                if str(host.get("proxmox_cluster") or "") in cluster_names:
-                    return host
-            return by_name.get(short_name(name))
+            """The host linked to this node/vmid: one naming this cluster, else
+            one naming none if no other cluster has the same node/vmid, else
+            an unlinked host by short hostname"""
+            candidates = explicit[field].get(str(value), [])
+            found = [
+                x
+                for x in candidates
+                if str(x.get("proxmox_cluster") or "") in cluster_names
+            ]
+            if not found and clusters_with[field].get(str(value)) == 1:
+                found = [x for x in candidates if not x.get("proxmox_cluster")]
+            return found[0] if found else by_name.get(short_name(name))
 
-        payload = proxmox_helper.get_cached_proxmox_disk_data(
-            cluster, redis_client=rc
-        ) or {"error": "No cached Proxmox data yet"}
         nodes = []
         for node in payload.get("nodes") or []:
             node_host = match("proxmox_node", node.get("name"), node.get("name"))
