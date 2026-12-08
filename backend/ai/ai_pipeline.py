@@ -10,6 +10,7 @@ model's wake_up_it_director verdict).
 
 import json
 import os
+import time
 from datetime import datetime
 
 import redis
@@ -18,14 +19,20 @@ from ai import chatgpt_helper
 from ai import email_helper
 from ai.ai_settings import get_ai_alert_settings, get_db_client
 
+# The watcher rebuilds the cached dashboard every 10 minutes; older than this
+# means it stopped, and the model must not judge the data as current
+DASHBOARD_MAX_AGE_SECONDS = 30 * 60
 
-def process_dashboard(testing=False):
+
+def process_dashboard(testing=False, generated_at=None):
     """
     Return failing hosts in slimmed-down format:
     [
         [ip_or_host, [name, {slimmed svc}], name, {slimmed svc}, ...],
         ...
     ]
+    prefixed with a note to the model when the dashboard (built at the epoch
+    time `generated_at`, 0 when unknown) is too old to be current.
     """
     if testing:
         data = testing
@@ -37,6 +44,7 @@ def process_dashboard(testing=False):
             return "No dashboard"
 
         data = json.loads(cachedboard.decode())
+        generated_at = float(rc.get("dashboard_time") or 0)
 
     results = []
 
@@ -64,6 +72,14 @@ def process_dashboard(testing=False):
         "content_length",
         "ports",
         "ip",
+        # measured values, so thresholds are judged against what was seen
+        "load5",
+        "used_percent",
+        "available_percent",
+        "modification_time",
+        "packets_received",
+        "size_bytes",
+        "exists",
     )
     METRIC_TAGS_KEEP = (
         "server",
@@ -111,8 +127,9 @@ def process_dashboard(testing=False):
     for dash in data:
         for group in dash.get("groups", []):
             for host in group.get("hosts", []):
-                # skip if not monitored or downgraded to warning at host level
-                if not host.get("monitor"):
+                # skip if not monitored (as the watcher reads it: the string
+                # "false" is not monitored) or downgraded to warning at host level
+                if str(host.get("monitor")).lower() != "true":
                     continue
                 if host.get("service_level") == "warning":
                     continue
@@ -176,7 +193,23 @@ def process_dashboard(testing=False):
                         }
                     )
 
-    return json.dumps(results).replace(" ", "")
+    payload = json.dumps(results).replace(" ", "")
+    if generated_at is not None:
+        age = time.time() - generated_at
+        if age > DASHBOARD_MAX_AGE_SECONDS:
+            when = (
+                f"{round(age / 60)} minutes ago, at "
+                f"{datetime.fromtimestamp(generated_at).isoformat(timespec='seconds')}"
+                if generated_at
+                else "at an unknown time"
+            )
+            print(f"Warning: the cached dashboard was last built {when}")
+            payload = (
+                f"NOTE: this monitoring data was last refreshed {when}, so it "
+                "may not reflect the current state. Say so in your notes and do "
+                "not treat it as current.\n" + payload
+            )
+    return payload
 
 
 def render_email_html(host_alerts):
