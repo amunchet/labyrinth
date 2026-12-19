@@ -19,3 +19,6 @@ No code changes. Infrastructure work done through Labyrinth-staged Ansible (each
 - CT 132: socat service vnc-relay-browser on 192.168.9.106:5900 forwards to the VM and accepts only 192.168.9.101 (Armada's guacd host on pve3 VM 200), because vmbr2 exists only on pve5.
 - Known gap: x11vnc still listens on [::]:5900 (-no6 does not stop it in 0.9.16); the VM firewall drops IPv6 input.
 - Pending: add the VNC desktop in Armada (admin), then the CAPTCHA detector and Armada alert.
+
+## 2026-12-19 02:32 CST
+Added browser-mcp-captcha-proxy/ (proxy.mjs, 7 tests, README): a small Node proxy for the shared browser MCP (microsoft/playwright-mcp). When a tool result shows a CAPTCHA it appends a stop-and-wait notice for the agent and alerts a person through the calling session's Armada callback, so they can solve it in the live browser desktop and press Done. It is meant to run in CT 132 on pve5 (the browser VM cannot reach Armada), installed by a Labyrinth playbook that checks the file against its sha256. Nothing is deployed or routed to it yet. Needs the header X-Armada-Callback: {armada_callback_url} on the browser MCP server in Armada.
