@@ -22,3 +22,6 @@ No code changes. Infrastructure work done through Labyrinth-staged Ansible (each
 
 ## 2026-12-19 02:32 CST
 Added browser-mcp-captcha-proxy/ (proxy.mjs, 7 tests, README): a small Node proxy for the shared browser MCP (microsoft/playwright-mcp). When a tool result shows a CAPTCHA it appends a stop-and-wait notice for the agent and alerts a person through the calling session's Armada callback, so they can solve it in the live browser desktop and press Done. It is meant to run in CT 132 on pve5 (the browser VM cannot reach Armada), installed by a Labyrinth playbook that checks the file against its sha256. Nothing is deployed or routed to it yet. Needs the header X-Armada-Callback: {armada_callback_url} on the browser MCP server in Armada.
+
+## 2026-12-19 02:37 CST
+Deployed the CAPTCHA proxy through Labyrinth: installed it as the browser-captcha-proxy service in CT 132 (Node 18.19.1, 10.1.2.1:8941) and pointed the browser.mcp.north.altamontco.com Caddy route at it (backup Caddyfile.bak-hammy-captcha-20261219-0837 in /root/caddy-auth0; roll back by copying it over Caddyfile and reloading Caddy). Browser MCP still works through it (Reddit r/guns loaded). The CAPTCHA notice and alert have not been exercised live: Reddit passed its automatic check this time. Still needs the X-Armada-Callback: {armada_callback_url} header on the browser MCP server in Armada.
