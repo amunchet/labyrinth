@@ -7,6 +7,8 @@ on, falling back to the MAC/IP key.  Names come both from reverse DNS
 matches the first label of a fully-qualified one.
 """
 
+import re
+
 
 def hostnames_match(a, b):
     """True when two hostnames name the same device"""
@@ -22,3 +24,13 @@ def hostnames_match(a, b):
 def same_subnet(ip_a, ip_b):
     """True when two IPv4 addresses share a /24 - the scope a DHCP host moves within"""
     return bool(ip_a and ip_b) and ip_a.split(".")[:3] == ip_b.split(".")[:3]
+
+
+def valid_subnet(subnet):
+    """
+    True for text nmap can only read as one scan target, never as an option: a
+    /24 prefix (10.0.0), an address, CIDR, range or wildcard, or a hostname
+    """
+    return isinstance(subnet, str) and bool(
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.,:*/_-]*", subnet)
+    )

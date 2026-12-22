@@ -21,7 +21,7 @@ from nmap import PortScannerYield as ps
 
 
 from common.single_run import RedisSingleRunLock, LockNotAcquired
-from common.hostnames import hostnames_match, same_subnet
+from common.hostnames import hostnames_match, same_subnet, valid_subnet
 from common.test import unwrap
 from serve import (
     db,
@@ -199,6 +199,11 @@ def scan(
     subnet: str, callback_fn, verbose=False, arguments=PORT_SCAN_ARGUMENTS
 ) -> List:  # pragma: no cover
     """Scans a given subnet"""
+    # Checked here too: a subnet stored before saving checked it must not run
+    if not valid_subnet(subnet):
+        callback_fn("\nNot scanned: this is not a valid scan target.\n")
+        raise ValueError("Not a valid scan target: {!r}".format(subnet))
+
     search = subnet
     if len(subnet.split(".")) == 3:
         search += ".0/24"
