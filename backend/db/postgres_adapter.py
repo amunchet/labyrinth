@@ -42,6 +42,7 @@ _JSONB_TABLE_INDEXES = {
     "dashboards": [("name", False)],
     "locations": [("name_key", False)],
     "unifi_controllers": [("name_key", False)],
+    "outage_sources": [("name_key", False)],
     "ansible_runs": [
         ("job_id", False),
         ("request_id", False),
