@@ -124,7 +124,8 @@ async def mcp_create_or_update_host(host_json: str) -> str:
     by IP, or for IP-less devices (e.g. an unmanaged switch) to generate one.
     Optional inventory fields: device_type, location, rack, rack_unit,
     rack_height, vendor, model, serial, uplink (another device's key),
-    link_type, proxmox_node, proxmox_vmid.
+    link_type, proxmox_cluster, proxmox_node, proxmox_vmid (see
+    mcp_set_device_inventory).
     """
     host = json.loads(host_json)
     return await _blocking(client.create_or_update_host, host)
@@ -337,7 +338,11 @@ async def mcp_set_device_inventory(host_key: str, fields_json: str) -> Dict[str,
     Update only the inventory fields of a device (by key/MAC or IP), e.g.
     {"location": "Plant", "rack": "Rack A", "rack_unit": 10, "rack_height": 2,
     "device_type": "server", "uplink": "<switch key>", "link_type": "fiber"}.
-    Blank values clear a field; the location, rack and uplink must exist.
+    Blank values clear a field; the location, rack, uplink and Proxmox cluster
+    must exist. {"proxmox_cluster": "north", "proxmox_vmid": 105} says which
+    Proxmox VM/LXC the device is (cluster by name or _id), which its name alone
+    cannot when several guests share it; proxmox_node without a proxmox_vmid
+    says the device is that Proxmox node itself.
     """
     return await _blocking(
         client.set_device_inventory, host_key, json.loads(fields_json)
@@ -444,13 +449,22 @@ async def mcp_get_proxmox_disk_space(refresh: bool = False) -> Dict[str, Any]:
 
 @app.tool()
 async def mcp_get_proxmox_telegraf_check(stale_minutes: int = 15) -> Dict[str, Any]:
-    """Which Proxmox VMs/LXCs map to a Labyrinth host that is reporting Telegraf metrics."""
+    """
+    Which Proxmox VMs/LXCs map to a Labyrinth host that is reporting Telegraf
+    metrics.  Each guest's hosts are in `labyrinth_matches`: the one linked by
+    proxmox_cluster + proxmox_vmid, else those of its name at its site.  Guests
+    in the proxmox_graylog_deferrals setting (one list for this and the Graylog
+    check) are `deferred`, with the actual result in `result_status`.
+    """
     return await _blocking(client.get_proxmox_telegraf_check, stale_minutes)
 
 
 @app.tool()
 async def mcp_get_proxmox_graylog_check() -> Dict[str, Any]:
-    """Which Proxmox VMs/LXCs are forwarding logs to Graylog (check_graylog)."""
+    """
+    Which Proxmox VMs/LXCs are forwarding logs to Graylog (check_graylog).
+    Guests are linked and deferred as in mcp_get_proxmox_telegraf_check.
+    """
     return await _blocking(client.get_proxmox_graylog_check)
 
 

@@ -45,6 +45,20 @@ def client():
     tearDown()
 
 
+def test_set_device_inventory_links_a_proxmox_guest(client):
+    """An agent can say which VM/LXC a host is, and sees the link in the inventory"""
+    clusters = serve.db["labyrinth"]["proxmox_clusters"]
+    clusters.delete_many({})
+    clusters.insert_one({"name": "north"})
+    link = {"proxmox_cluster": "north", "proxmox_vmid": 105}
+    try:
+        assert link.items() <= client.set_device_inventory("aa:01", link).items()
+        [device] = [x for x in client.get_inventory()["devices"] if x["key"] == "aa:01"]
+        assert link.items() <= device.items()
+    finally:
+        clusters.delete_many({})
+
+
 def test_map_create_place_and_move(client):
     saved = client.save_map(
         {"name": "North Floor", "location": "north", "background_image": IMAGE}

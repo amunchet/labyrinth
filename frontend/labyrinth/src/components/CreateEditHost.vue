@@ -94,8 +94,8 @@
             placeholder="Cluster name or ID"
           />
           <span class="text-small">
-            If this host is a Proxmox cluster, specify which cluster it belongs
-            to.
+            If this host is a Proxmox node or one of its VMs/LXCs, specify which
+            cluster it belongs to.
           </span>
         </b-col>
       </b-row>
@@ -115,8 +115,9 @@
             />
           </div>
           <span class="text-small">
-            Only needed when the hostname differs from the Proxmox node or
-            VM/LXC name; otherwise they are matched automatically.
+            Needed when the hostname differs from the Proxmox node or VM/LXC
+            name, or several VMs/LXCs share it; otherwise they are matched
+            automatically. With a VM/LXC ID, the node is where it runs.
           </span>
         </b-col>
       </b-row>

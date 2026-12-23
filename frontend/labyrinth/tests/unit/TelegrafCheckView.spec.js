@@ -14,6 +14,7 @@ config.mocks["$auth"] = {
 
 jest.mock("@/helper", () => ({
   apiCall: jest.fn(),
+  apiPost: jest.fn(() => Promise.resolve("Success")),
 }));
 
 const guest = (name, check_status, extra = {}) => ({
@@ -85,6 +86,62 @@ describe("TelegrafCheckView.vue", () => {
 
     check().filter = "ok";
     expect(check().filteredGuests.map((g) => g.name)).toEqual(["web01"]);
+  });
+
+  test("defers a guest on the list shared with the Graylog check", async () => {
+    const haos = {
+      cluster_name: "home",
+      id: 4,
+      until: null,
+      reason: "left out on purpose",
+    };
+    Helper.apiCall.mockResolvedValue({
+      guests: [
+        guest("haos", "deferred", {
+          result_status: "no_telegraf",
+          deferral: haos,
+        }),
+        guest("orphan", "unmatched", { deferral: null }),
+        guest("web01", "ok", { deferral: null }),
+      ],
+      errors: [],
+      deferrals: [haos],
+      summary: { guest_count: 3, deferred_count: 1, unmatched_count: 1 },
+    });
+    wrapper = mount(TelegrafCheckView, {
+      mocks: { $auth: config.mocks["$auth"] },
+    });
+    await flush();
+
+    // Not a gap, but still there to look at, with what the check found
+    expect(check().filteredGuests.map((g) => g.name)).toEqual(["orphan"]);
+    check().filter = "all";
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("left out on purpose");
+    expect(wrapper.text()).toContain("(actual: No Telegraf)");
+    const buttons = wrapper
+      .findAll("tbody button")
+      .wrappers.map((b) => b.text());
+    expect(buttons).toEqual(["Undefer", "Defer"]);
+
+    await wrapper.findAll("tbody button").at(1).trigger("click");
+    expect(check().deferModal.show).toBe(true);
+    check().deferModal.days = null;
+    check().deferModal.reason = "appliance";
+    await check().saveDeferral();
+
+    const form = Helper.apiPost.mock.calls[0][4];
+    expect(form.get("name")).toBe("proxmox_graylog_deferrals");
+    expect(JSON.parse(form.get("value"))).toEqual([
+      haos,
+      {
+        cluster_name: "home",
+        id: 6,
+        name: "orphan",
+        until: null,
+        reason: "appliance",
+      },
+    ]);
   });
 
   test("surfaces cluster errors and request failures", async () => {

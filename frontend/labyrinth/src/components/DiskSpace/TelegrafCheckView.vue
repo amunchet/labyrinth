@@ -10,17 +10,17 @@
     <template #description="{ summary }">
       Every Proxmox VM and LXC should map to a monitored Labyrinth host that is
       reporting Telegraf metrics (within the last
-      {{ summary.stale_minutes || 15 }} minutes).
+      {{ summary.stale_minutes || 15 }} minutes). Guests can be deferred.
     </template>
 
     <template #cell(labyrinth_host)="row">
       <div class="text-left small">
         <div
           v-for="match in row.item.labyrinth_matches"
-          :key="`${row.item.cluster_name}-${row.item.id}-${match.ip}`"
+          :key="`${row.item.cluster_name}-${row.item.id}-${match.mac}`"
         >
           {{ match.host || match.ip }}
-          <span class="text-muted">({{ match.ip }})</span>
+          <span v-if="match.ip" class="text-muted">({{ match.ip }})</span>
         </div>
         <span v-if="!row.item.labyrinth_matches.length" class="text-muted"
           >—</span
@@ -49,6 +49,7 @@ export default {
         unmatched: { label: "No Labyrinth host", variant: "danger" },
         not_monitored: { label: "Not monitored", variant: "warning" },
         no_telegraf: { label: "No Telegraf", variant: "danger" },
+        deferred: { label: "Deferred", variant: "info" },
         stopped: { label: "Stopped", variant: "secondary" },
       },
       issueStatuses: ["unmatched", "not_monitored", "no_telegraf"],

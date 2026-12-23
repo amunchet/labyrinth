@@ -227,7 +227,7 @@ Hosts double as the device inventory (servers, VMs/LXCs, PCs, switches, bridges,
 - `mcp_save_location(location_json)` - Create a location, or update/rename one by including its `_id`
 - `mcp_delete_location(name)` - Delete a location; its devices, subnets and maps become unassigned (not deleted)
 - `mcp_get_inventory(location, device_type, status)` - Devices with live status (optionally filtered) and, from UniFi, the switch port each is plugged into, plus locations and the Proxmox node -> VM/LXC tree
-- `mcp_set_device_inventory(host_key, fields_json)` - Change only a device's inventory fields (location, rack, type, uplink, ...); blank values clear a field
+- `mcp_set_device_inventory(host_key, fields_json)` - Change only a device's inventory fields (location, rack, type, uplink, `proxmox_cluster` + `proxmox_vmid`, ...); blank values clear a field
 - `mcp_check_device(host_key)` - Ping (or TCP-check) a device right now and record the result
 
 ### Location Maps
@@ -247,7 +247,7 @@ A map is a floor plan image with devices placed on it. Positions are percentages
 - `mcp_get_alert_backoff` / `mcp_save_alert_backoff(settings_json)` - Notification backoff (validated like the Settings page)
 - `mcp_send_test_email(kind, mode, recipients)` - Test the `disk-space`, `ec2` or `ai` email, `simple` or `full`
 - `mcp_get_proxmox_disk_space(refresh)` - Proxmox storage/VM/LXC usage (cached unless `refresh`)
-- `mcp_get_proxmox_telegraf_check(stale_minutes)` / `mcp_get_proxmox_graylog_check` - Guests not reporting Telegraf metrics / not forwarding to Graylog
+- `mcp_get_proxmox_telegraf_check(stale_minutes)` / `mcp_get_proxmox_graylog_check` - Guests not reporting Telegraf metrics / not forwarding to Graylog. A guest is the host with its `proxmox_cluster` and `proxmox_vmid`, else hosts of its name at its site. Guests in the `proxmox_graylog_deferrals` setting (`[{"cluster_name", "id", "name", "until", "reason"}]`, `until` a date or null) are `deferred` in both checks
 - `mcp_list_proxmox_clusters` - Configured clusters, without token secrets
 - `mcp_get_ec2_instances` - EC2 instances across AWS accounts with host matches
 - `mcp_get_unifi(refresh, include_ports)` - UniFi sites' devices (state, uplink and port, clients, how much connects through each), Protect cameras and current problems; `include_ports` adds what is plugged into every switch port
@@ -333,10 +333,13 @@ Optional inventory fields:
   "serial": "...",
   "uplink": "<key of the device it connects up to>",
   "link_type": "ethernet | fiber | wireless | vpn",
+  "proxmox_cluster": "<cluster name or _id>",
   "proxmox_node": "pve1",
   "proxmox_vmid": 105
 }
 ```
+
+`proxmox_cluster` + `proxmox_vmid` say which VM/LXC a host is (`proxmox_node` is then where it runs); `proxmox_node` without a `proxmox_vmid` says the host is that Proxmox node. Hosts without them are matched by name.
 
 ## Inventory Status
 

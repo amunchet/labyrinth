@@ -364,6 +364,30 @@ def test_update_host_inventory(setup):
     assert not {"location", "uplink"} & set(get_host("AA"))
 
 
+def test_update_host_inventory_links_a_proxmox_guest(setup):
+    """The Proxmox cluster and number can be set without replacing the whole record"""
+    cluster_id = db["proxmox_clusters"].insert_one({"name": "north"}).inserted_id
+    make_host(ip="10.0.0.5", mac="AA", services=["cpu"], monitor=True)
+
+    for cluster in ["north", " North ", str(cluster_id)]:
+        a = unwrap(serve.update_host_inventory)(
+            "AA", {"proxmox_cluster": cluster, "proxmox_vmid": "105"}
+        )
+        assert a[1] == 200, a
+        host = get_host("AA")
+        assert (host["proxmox_cluster"], host["proxmox_vmid"]) == (cluster.strip(), 105)
+        assert (host["services"], host["monitor"]) == (["cpu"], True)
+
+    # A typo would silently link nothing
+    body, code = unwrap(serve.update_host_inventory)("AA", {"proxmox_cluster": "nroth"})
+    assert code == 404
+    assert "nroth" not in body
+
+    a = unwrap(serve.update_host_inventory)("AA", {"proxmox_cluster": ""})
+    assert a[1] == 200
+    assert "proxmox_cluster" not in get_host("AA")
+
+
 def test_inventory_errors_never_echo_input(setup):
     """
     Rejected values are not repeated in the (text/html) error response, which
@@ -646,6 +670,65 @@ def test_inventory_locations_and_proxmox(setup, monkeypatch):
     assert guests["dns"]["host_key"] == "DNS"
     assert guests["dns"]["kind"] == "lxc"
     assert guests["orphan"]["host_key"] == ""
+
+
+def test_inventory_links_guests_like_the_guest_checks(setup, monkeypatch):
+    """
+    A development copy does not borrow production's record by name, a guest's
+    `proxmox_node` does not make it the node, and same-named nodes and guests
+    stay at their own site
+    """
+    fake_dashboard(monkeypatch, [])
+    make_location("North")
+    make_location("South")
+    for name in ["north", "south"]:
+        db["proxmox_clusters"].insert_one({"name": name, "host": "10.0.0.10"})
+
+    make_host(ip="10.1.0.3", mac="PVE3-N", host="pve3.north.lan", location="North")
+    make_host(ip="10.2.0.3", mac="PVE3-S", host="pve3.south.lan", location="South")
+    link = {"proxmox_cluster": "south", "proxmox_node": "pve3"}
+    make_host(ip="10.2.0.7", mac="MEDUSA", host="medusa", proxmox_vmid=115, **link)
+    make_host(ip="10.2.0.8", mac="TAIL", host="tailscale", proxmox_vmid=111, **link)
+    make_host(ip="10.2.0.9", mac="GRAYLOG", host="graylog", location="South")
+
+    for cluster, guests in {
+        "north": [(219, "medusa"), (128, "graylog"), (300, "pve3")],
+        "south": [("115", "medusa"), ("111", "tailscale"), (107, "graylog")],
+    }.items():
+        proxmox_helper.set_cached_proxmox_disk_data(
+            db["proxmox_clusters"].find_one({"name": cluster}),
+            {
+                "nodes": [
+                    {
+                        "name": "pve3",
+                        "status": "online",
+                        "vms": [
+                            {"id": i, "name": name, "status": "running"}
+                            for i, name in guests
+                        ],
+                        "containers": [],
+                    }
+                ]
+            },
+            redis_client=rc,
+        )
+
+    data, devices = get_inventory()
+    tree = {
+        x["cluster"]: (
+            x["nodes"][0]["host_key"],
+            {str(g["vmid"]): g["host_key"] for g in x["nodes"][0]["guests"]},
+        )
+        for x in data["proxmox"]
+    }
+    assert tree == {
+        "north": ("PVE3-N", {"219": "", "128": "", "300": ""}),
+        "south": ("PVE3-S", {"115": "MEDUSA", "111": "TAIL", "107": "GRAYLOG"}),
+    }
+    live = devices["MEDUSA"]["_live"]
+    assert (live["proxmox"]["cluster"], live["parent"]) == ("south", "PVE3-S")
+    # Placed by the node it runs on
+    assert (live["location"], live["location_source"]) == ("South", "proxmox")
 
 
 def test_inventory_proxmox_cache_miss(setup, monkeypatch):

@@ -9,8 +9,11 @@ import requests
 import json
 import ssl
 import time
+from collections import Counter
 from typing import Dict, List, Optional, Tuple
 import redis
+
+import aws_helper
 
 # Suppress SSL warnings for self-signed certificates
 try:
@@ -622,6 +625,117 @@ def refresh_proxmox_cluster_cache(
         )
 
     return results
+
+
+def cluster_names(cluster: Dict) -> set:
+    """What a host's `proxmox_cluster` may say to mean this cluster: its name or its _id."""
+    return {link_text(cluster.get("_id")), link_text(cluster.get("name"))} - {""}
+
+
+def link_text(value) -> str:
+    """Proxmox ids arrive as int or str, and names in any case: compare them as this."""
+    return "" if value is None else str(value).strip().casefold()
+
+
+def link_guests(clusters, hosts: List[Dict], sites: Dict, locations: List[str]):
+    """
+    Decides which Labyrinth hosts each Proxmox node and VM/LXC is.  The one
+    place that does, for the guest checks and the inventory alike.
+        - `clusters` are (cluster, payload) pairs, all of them; `sites` is the
+          location of each host by key; `locations` are the location names
+        - A host with the guest's `proxmox_vmid` and cluster is its only match.
+          One with a blank cluster counts only when no other cluster has a
+          guest with that id
+        - Otherwise hosts of the guest's name, except those that are a node,
+          carry another guest's id, or belong to another cluster or site
+        - A cluster's site is the location of the same name, else where most
+          hosts tied to the cluster are.  An unknown site excludes nobody
+    Returns (nodes, guests): the host by (cluster _id, node name), and
+    (hosts, match reason) by (cluster _id, link_text(guest id))
+    """
+    # Everything about a host that is compared below, once per host
+    candidates = [
+        {
+            "host": host,
+            "names": aws_helper._candidate_host_names(host),
+            "vmid": link_text(host.get("proxmox_vmid")),
+            "node": link_text(host.get("proxmox_node")),
+            "cluster": link_text(host.get("proxmox_cluster")),
+            "site": link_text(sites.get(host["mac"])),
+        }
+        for host in hosts
+    ]
+    cluster_guests = [
+        {
+            link_text(guest.get("id")): guest
+            for node in payload.get("nodes") or []
+            for guest in (node.get("vms") or []) + (node.get("containers") or [])
+        }
+        for _, payload in clusters
+    ]
+    id_uses = Counter(vmid for guests in cluster_guests for vmid in guests)
+
+    node_links, guest_links = {}, {}
+    for (cluster, payload), guests in zip(clusters, cluster_guests):
+        names = cluster_names(cluster)
+        tied = [x for x in candidates if x["cluster"] in names]
+
+        by_vmid = {}
+        for x in tied:
+            by_vmid.setdefault(x["vmid"], []).append(x)
+        for vmid in guests:
+            if vmid and vmid not in by_vmid and id_uses[vmid] == 1:
+                blank = [
+                    x for x in candidates if x["vmid"] == vmid and not x["cluster"]
+                ]
+                if blank:
+                    by_vmid[vmid] = blank
+                    tied += blank
+
+        site = link_text(cluster.get("name"))
+        if site not in {link_text(x) for x in locations}:
+            found = Counter(x["site"] for x in tied if x["site"])
+            site, count = found.most_common(1)[0] if found else ("", 0)
+            if count * 2 <= sum(found.values()):
+                site = ""
+
+        # Hosts that may be matched here by name
+        local = [
+            x
+            for x in candidates
+            if x["cluster"] in names
+            or (not x["cluster"] and (not site or x["site"] in ("", site)))
+        ]
+
+        def named(name):
+            name = link_text(name)
+            wanted = {name, name.split(".")[0]}
+            return [x for x in local if x["names"] & wanted]
+
+        node_hosts = []
+        for node in payload.get("nodes") or []:
+            name = link_text(node.get("name"))
+            # A host with a guest id is a guest; its proxmox_node is where it runs
+            found = [
+                x for x in local if name and x["node"] == name and not x["vmid"]
+            ] or [x for x in named(name) if not x["vmid"] and x["node"] in ("", name)]
+            if found:
+                node_links[(str(cluster["_id"]), node.get("name"))] = found[0]["host"]
+                node_hosts.append(found[0])
+
+        for vmid, guest in guests.items():
+            found, reason = by_vmid.get(vmid) if vmid else None, "proxmox_vmid"
+            if not found:
+                found, reason = [
+                    x
+                    for x in named(guest.get("name"))
+                    if x["vmid"] in ("", vmid) and x not in node_hosts
+                ], "hostname"
+            guest_links[(str(cluster["_id"]), vmid)] = (
+                [x["host"] for x in found],
+                reason,
+            )
+    return node_links, guest_links
 
 
 class ProxmoxClient:

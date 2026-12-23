@@ -167,10 +167,7 @@ def _build_labyrinth_host_match(instance, host):
 
 
 def _build_host_match(host, ips, names):
-    """Describe how a Labyrinth host matches a set of external IPs/names, or None.
-
-    Shared by the EC2 inventory and the Proxmox Telegraf check.
-    """
+    """Describe how a Labyrinth host matches a set of external IPs/names, or None."""
     reasons = []
     host_ip = _normalize_match_string(host.get("ip"))
     if host_ip and host_ip in ips:
@@ -180,9 +177,11 @@ def _build_host_match(host, ips, names):
     if host_names and names and host_names.intersection(names):
         reasons.append("hostname")
 
-    if not reasons:
-        return None
+    return _describe_host_match(host, reasons) if reasons else None
 
+
+def _describe_host_match(host, reasons):
+    """The part of a matched Labyrinth host the EC2 and Proxmox guest pages show."""
     services = host.get("services") or []
     return {
         "ip": host.get("ip"),
