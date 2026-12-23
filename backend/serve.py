@@ -5390,8 +5390,8 @@ if __name__ == "__main__":  # pragma: no cover
         index_helper()
         # Development only (production runs gunicorn): reloads on a code change.
         # Listens on all interfaces because Caddy reaches it from another container
-        app.run(
-            host="0.0.0.0",  # NOSONAR
+        app.run(  # NOSONAR
+            host="0.0.0.0",
             port=int(os.environ.get("PORT", 7000)),
             use_reloader=True,
         )
