@@ -532,8 +532,7 @@ def create_edit_host(inp=""):
             hosts.delete_many({"mac": "", "ip": host["ip"]})
         host["mac"] = host["ip"] or "device-" + uuid.uuid4().hex[:12]
 
-    if hosts.find_one({"mac": host["mac"]}):
-        hosts.delete_one({"mac": host["mac"]})
+    hosts.delete_one({"mac": host["mac"]})
 
     if subnet and not db["labyrinth"]["subnets"].find_one({"subnet": subnet}):
         db["labyrinth"]["subnets"].insert_one(
@@ -932,6 +931,9 @@ def read_redis():
 
 # Redis - TOML
 
+# Hash of the master config's comments, by dotted name (inputs.cpu.percpu)
+COMMENTS_KEY = "master.comments"
+
 
 @app.route("/redis/put_structure")
 @requires_auth_write
@@ -955,7 +957,7 @@ def put_structure():
         for item in svcs.find_comments(lines)
     }
     if comments:
-        rc.mset(comments)
+        rc.hset(COMMENTS_KEY, mapping=comments)
 
     return "Success", 200
 
@@ -968,10 +970,10 @@ def get_structure():
     """
     rc = redis.Redis(host=os.environ.get("REDIS_HOST"))
     a = rc.get("master.data")
-    if a:
+    if a and rc.exists(COMMENTS_KEY):
         return a.decode("utf-8"), 200
 
-    # If no structure is loaded, load a structure
+    # If no structure (or none of its comments) is loaded, load a structure
     unwrap(put_structure)()
     rc = redis.Redis(host=os.environ.get("REDIS_HOST"))
     a = rc.get("master.data")
@@ -985,10 +987,10 @@ def get_structure():
 @requires_auth_read
 def get_comment(comment):
     """
-    Gets a comment
+    Gets a comment of the master config, by its dotted name
     """
     rc = redis.Redis(host=os.environ.get("REDIS_HOST"))
-    a = rc.get(comment)
+    a = rc.hget(COMMENTS_KEY, comment)
     if a:
         return a.decode("utf-8"), 200
     return "Not found", 425  # pragma: no cover
@@ -1298,8 +1300,8 @@ def save_alert_backoff():
     return json.dumps(cfg), 200
 
 
-@app.route("/settings/restart")
-@app.route("/settings/restart/<int:exit_code>")
+@app.route("/settings/restart", methods=["GET"])
+@app.route("/settings/restart/<int:exit_code>", methods=["GET"])
 @requires_auth_admin
 def restart(exit_code=0):  # pragma: no cover
     """
@@ -5386,6 +5388,9 @@ if __name__ == "__main__":  # pragma: no cover
             print("Skipping bulk insert - {}".format(exc))
     else:
         index_helper()
-        app.debug = True
-        app.config["ENV"] = "development"
-        app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 7000)))
+        # Development only (production runs gunicorn): reloads on a code change
+        app.run(
+            host="0.0.0.0",
+            port=int(os.environ.get("PORT", 7000)),
+            use_reloader=True,
+        )

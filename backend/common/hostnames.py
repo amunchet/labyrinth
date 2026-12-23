@@ -34,3 +34,14 @@ def valid_subnet(subnet):
     return isinstance(subnet, str) and bool(
         re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.,:*/_-]*", subnet)
     )
+
+
+def valid_ping_target(target):
+    """
+    True unless ping could never reach this text: anything goes (IPv4, IPv6 with
+    a zone, any kind of hostname) but a leading dash, whitespace, control
+    characters, or more text than a name can have
+    """
+    return isinstance(target, str) and bool(
+        re.fullmatch(r"(?!-)[^\s\x00-\x1f\x7f-\x9f]{1,255}", target)
+    )

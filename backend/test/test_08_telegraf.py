@@ -231,3 +231,35 @@ def test_redis_comments(setup):
     assert b[1] == 200
 
     assert json.loads(b[0]) == expected
+
+
+def test_every_comment_is_readable(setup):
+    """Each kind of name the config has (table, array of tables, their keys) reads back"""
+    unwrap(serve.put_structure)()
+    names = {
+        x["name"].replace("]", "").replace("[", "").strip()
+        for x in services.find_comments(services.prepare())
+    }
+    assert {"agent", "agent.interval", "inputs.cpu", "inputs.cpu.percpu"} <= names
+    rc = redis.Redis(host="redis")
+    assert {x.decode() for x in rc.hkeys(serve.COMMENTS_KEY)} == names
+    for name in ("agent", "agent.interval", "inputs.cpu", "inputs.cpu.percpu"):
+        assert unwrap(serve.get_comment)(name)[1] == 200
+
+
+def test_comments_come_from_the_config_only(setup):
+    """The comment reader answers for the config's names and nothing else in Redis"""
+    unwrap(serve.put_structure)()
+    rc = redis.Redis(host="redis")
+    rc.set("something-else", "value")
+    for name in ("something-else", "master.data", serve.COMMENTS_KEY):
+        assert unwrap(serve.get_comment)(name) == ("Not found", 425)
+
+
+def test_structure_without_comments_is_reloaded(setup):
+    """A structure cached before comments had their own hash gets them on the next read"""
+    redis.Redis(host="redis").set("master.data", "{}")
+    a = unwrap(serve.get_structure)()
+    assert a[1] == 200
+    assert "agent" in json.loads(a[0])
+    assert unwrap(serve.get_comment)("agent.interval")[1] == 200

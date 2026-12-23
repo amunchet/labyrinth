@@ -16,3 +16,14 @@ Tightened permissions and input validation on host routes.
 - `/settings/restart/<n>` answers a refused token with 401 instead of 500.
 - New tests run the real permission check on every route and pin which ones
   `read` and `write` admit.
+
+## 2026-12-22 23:35 CST
+Follow-up to the review of this pull request.
+- The Telegraf comment reader returns only the master config's comments, which
+  now have their own Redis hash. The first visit to the Services page after an
+  upgrade rebuilds the cached structure, so that load is slower once.
+- An address is checked before it is pinged. A host whose address is unusable is
+  logged and shown as down with the reason, and the other hosts are still checked.
+- The development server runs without debug mode and still reloads on a change.
+- Static analysis findings: explicit methods on the restart route, a simpler
+  host save, and one assertion per check in the permission test.

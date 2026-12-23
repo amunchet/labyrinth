@@ -197,7 +197,8 @@ def test_host_save_needs_write(sign):
         ).status_code
 
     assert save("reader", "read") == 401
-    assert not list(hosts.find({})) and not list(subnets.find({}))
+    assert not list(hosts.find({}))
+    assert not list(subnets.find({}))
 
     assert save("writer", "read", "write") == 200
     assert save("reader", "read") == 401
