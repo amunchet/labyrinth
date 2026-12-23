@@ -90,6 +90,11 @@ def _int_from_env(name, default):
 METRICS_LATEST_MIN_INTERVAL = _int_from_env("METRICS_LATEST_MIN_INTERVAL", 15)
 METRICS_HISTORY_MIN_INTERVAL = _int_from_env("METRICS_HISTORY_MIN_INTERVAL", 120)
 
+# The metric finder.py's process_scan writes for every scanned address: what
+# Labyrinth saw of a host, never a sign that Telegraf runs on it.  Defined here
+# because finder.py imports this module, and the MCP server has no nmap
+SCAN_METRIC = "open_ports"
+
 # Error message constants
 ERROR_INVALID_JSON_BODY = "Invalid JSON body"
 ERROR_INVALID_CLUSTER_ID = "Invalid cluster ID"
@@ -4009,7 +4014,7 @@ def _latest_metric_by_host(query):
         - A metric whose mac tag is a host's key is that host's alone.  Its ip
           tag is the address its Telegraf config was generated with, which may
           be another device's by now, so only the other metrics go by ip/host
-        - The finder's own port scans are not a report from the host
+        - The finder's own port scans (SCAN_METRIC) are not a report from the host
     """
     keys = {
         _normalize_match_string(x.get("mac")) for x in db["labyrinth"]["hosts"].find({})
@@ -4017,7 +4022,7 @@ def _latest_metric_by_host(query):
     latest = {"mac": {}, "ip": {}, "host": {}}
     for item in db["labyrinth"]["metrics-latest"].find(query):
         stamp = item.get("timestamp")
-        if not isinstance(stamp, datetime.datetime) or item.get("name") == "open_ports":
+        if not isinstance(stamp, datetime.datetime) or item.get("name") == SCAN_METRIC:
             continue
         tags = item.get("tags") or {}
         owned = _normalize_match_string(tags.get("mac")) in keys

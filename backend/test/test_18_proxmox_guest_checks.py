@@ -3,6 +3,7 @@
 import datetime
 import json
 
+import finder
 import pytest
 import serve
 
@@ -673,6 +674,32 @@ def test_metrics_belong_to_the_host_their_mac_tag_names(setup, monkeypatch):
         guests[("north", "2")]["telegraf_last_seen"]
     )
     assert age > datetime.timedelta(minutes=4)
+
+
+@pytest.mark.parametrize("nic", [{}, {"mac": "BC:24:11:00:00:01"}])
+def test_a_port_scan_is_not_telegraf(setup, monkeypatch, nic):
+    """What the finder stores for a host it just scanned leaves it without Telegraf"""
+    key = nic.get("mac", "192.168.0.153")
+    run = _two_sites(
+        monkeypatch,
+        [],
+        [(105, "taxxon-mongo-backup")],
+        [_record(key, "taxxon-mongo-backup", "192.168.0.153")],
+    )
+    scan = finder.process_scan(
+        {
+            "addresses": {"ipv4": "192.168.0.153", **nic},
+            "hostnames": [{"name": "taxxon-mongo-backup"}],
+            "tcp": {22: {}},
+        }
+    )
+    scan["timestamp"] = datetime.datetime.fromtimestamp(scan["timestamp"])
+    serve.db["labyrinth"]["metrics-latest"].insert_one(scan)
+
+    _, guests = run()
+    guest = guests[("south", "105")]
+    assert guest["check_status"] == "no_telegraf"
+    assert guest["telegraf_last_seen"] is None
 
 
 def test_telegraf_check_honors_the_shared_deferrals(setup, monkeypatch):

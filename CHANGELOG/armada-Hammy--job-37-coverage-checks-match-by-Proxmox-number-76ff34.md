@@ -15,3 +15,6 @@ The Proxmox Telegraf and Graylog checks tie each VM/LXC to the right host.
 - A metric counts for the host its `mac` tag names; its `ip` and `host` tags are used only when no host has that key. The finder's port scans no longer count as Telegraf in the check.
 - Guests can be deferred in the Telegraf check too, on the list the Graylog check already had (`proxmox_graylog_deferrals`, format unchanged). The Defer button and dialog moved into the shared `ProxmoxGuestCheck.vue`.
 - `proxmox_cluster` is an inventory field, so `POST /host/<key>/inventory` and `mcp_set_device_inventory` can link a guest without replacing the record. An unknown cluster is refused.
+
+## 2026-12-23 00:47 CST
+The port scan metric's name is one constant, `serve.SCAN_METRIC`. The finder writes with it and the Telegraf check skips it, so the two can't drift apart. A test feeds the finder's own output into the check.

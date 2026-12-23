@@ -30,6 +30,7 @@ from serve import (
     list_hosts,
     create_edit_host,
     insert_metric,
+    SCAN_METRIC,
 )
 
 
@@ -286,8 +287,8 @@ def process_scan(input: Dict) -> Dict:
     """
     output = {
         "fields": {"ports": [], "ip": ""},
-        "name": "open_ports",
-        "tags": {"host": "", "mac": "", "ip": "", "name": "open_ports"},
+        "name": SCAN_METRIC,
+        "tags": {"host": "", "mac": "", "ip": "", "name": SCAN_METRIC},
         "timestamp": 0,
     }
     output["fields"]["ip"] = input["addresses"]["ipv4"]
