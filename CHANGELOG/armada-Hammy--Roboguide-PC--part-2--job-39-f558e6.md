@@ -18,3 +18,9 @@ ROBOGUIDE V8.3075 (Rev.J) runs on its 30-day evaluation, RoboguideMCP build 6487
 10 modules, and the old PC's files were copied and compared by count and size. Automatic sign-in is set
 but not yet proven by a restart. The old PC is unchanged and keeps 10.1.1.135 until the swap is approved.
 No code changes.
+
+## 2026-12-24 02:04 CST
+Swapped the Roboguide PC: VM 139 now holds 10.1.1.135, signs in by itself and serves RoboguideMCP build
+6487b16; VM 136 is shut down with nothing deleted and must stay off, since it has the same address.
+The new PC's ROBOGUIDE runs on an evaluation with 29 days left. A call through the Roboguide connection
+is still unproven, because this session lost that connection during the swap. No code changes.
