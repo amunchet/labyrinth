@@ -107,11 +107,11 @@ describe("GraylogCheckView.vue", () => {
 
   test("deferring a guest saves it with an expiry and drops expired entries", async () => {
     const db01 = check().guests.find((g) => g.name === "db01");
-    wrapper.vm.openDefer(db01);
-    wrapper.setData({
-      deferModal: { ...wrapper.vm.deferModal, days: 7, reason: " later " },
+    check().openDefer(db01);
+    wrapper.findComponent(ProxmoxGuestCheck).setData({
+      deferModal: { ...check().deferModal, days: 7, reason: " later " },
     });
-    await wrapper.vm.saveDeferral();
+    await check().saveDeferral();
 
     const saved = savedValue("proxmox_graylog_deferrals");
     expect(saved.map((d) => d.id)).toEqual([103, 101]);
@@ -122,14 +122,16 @@ describe("GraylogCheckView.vue", () => {
 
   test("permanent deferral has no expiry, and undefer removes it", async () => {
     const cache01 = check().guests.find((g) => g.name === "cache01");
-    wrapper.vm.openDefer(cache01);
-    wrapper.setData({ deferModal: { ...wrapper.vm.deferModal, days: null } });
-    await wrapper.vm.saveDeferral();
+    check().openDefer(cache01);
+    wrapper
+      .findComponent(ProxmoxGuestCheck)
+      .setData({ deferModal: { ...check().deferModal, days: null } });
+    await check().saveDeferral();
     expect(savedValue("proxmox_graylog_deferrals")[1].until).toBeNull();
 
     Helper.apiPost.mockClear();
     const app01 = check().guests.find((g) => g.name === "app01");
-    await wrapper.vm.removeDeferral(app01);
+    await check().removeDeferral(app01);
     expect(savedValue("proxmox_graylog_deferrals")).toEqual([]);
   });
 

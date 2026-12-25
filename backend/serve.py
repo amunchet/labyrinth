@@ -91,6 +91,11 @@ def _int_from_env(name, default):
 METRICS_LATEST_MIN_INTERVAL = _int_from_env("METRICS_LATEST_MIN_INTERVAL", 15)
 METRICS_HISTORY_MIN_INTERVAL = _int_from_env("METRICS_HISTORY_MIN_INTERVAL", 120)
 
+# The metric finder.py's process_scan writes for every scanned address: what
+# Labyrinth saw of a host, never a sign that Telegraf runs on it.  Defined here
+# because finder.py imports this module, and the MCP server has no nmap
+SCAN_METRIC = "open_ports"
+
 # Error message constants
 ERROR_INVALID_JSON_BODY = "Invalid JSON body"
 ERROR_INVALID_CLUSTER_ID = "Invalid cluster ID"
@@ -3029,6 +3034,7 @@ INVENTORY_FIELDS = {
     "serial": str,
     "uplink": str,
     "link_type": str,
+    "proxmox_cluster": str,
     "proxmox_node": str,
     "proxmox_vmid": int,
 }
@@ -3236,8 +3242,8 @@ def update_host_inventory(host, inp=""):
     """
     Updates only the inventory fields of a host (by MAC/key or IP), leaving its
     monitoring setup untouched.  Blank values clear a field.
-        - The location, rack and uplink must exist; moving to another location
-          without naming a rack un-racks the host
+        - The location, rack, uplink and Proxmox cluster must exist; moving to
+          another location without naming a rack un-racks the host
     """
     if inp != "":
         data = dict(inp)
@@ -3285,6 +3291,13 @@ def update_host_inventory(host, inp=""):
         if not hosts.find_one({"mac": data["uplink"]}):
             return "Unknown uplink device", 404
 
+    if data.get("proxmox_cluster") and not any(
+        proxmox_helper.link_text(data["proxmox_cluster"])
+        in proxmox_helper.cluster_names(x)
+        for x in db["labyrinth"]["proxmox_clusters"].find({})
+    ):
+        return "Unknown Proxmox cluster", 404
+
     update = {}
     if data:
         update["$set"] = data
@@ -3312,6 +3325,44 @@ def alive_check(host):
     return json.dumps(result), 200
 
 
+def _link_proxmox(clusters, hosts, rc):
+    """
+    Ties Proxmox nodes and guests to hosts, for the inventory and the guest
+    checks.  `clusters` are (cluster, payload) pairs.
+        - Returns (nodes, guests, sites, unifi): proxmox_helper.link_guests's
+          links, then by host key the (location, source) it is at - explicit,
+          else its UniFi site, else its subnet - and its UniFi entry
+    """
+    labyrinth = db["labyrinth"]
+    _, unifi = unifi_helper.link(
+        list(labyrinth["unifi_controllers"].find({})), hosts, rc
+    )
+    subnet_locations = {
+        x["subnet"]: x["location"]
+        for x in labyrinth["subnets"].find({})
+        if x.get("location")
+    }
+    sites = {}
+    for host in hosts:
+        seen = unifi.get(host["mac"]) or {}
+        if host.get("location"):
+            sites[host["mac"]] = (host["location"], "explicit")
+        elif seen.get("location"):
+            sites[host["mac"]] = (seen["location"], "unifi")
+        elif subnet_locations.get(host.get("subnet")):
+            sites[host["mac"]] = (subnet_locations[host["subnet"]], "subnet")
+        else:
+            sites[host["mac"]] = ("", "")
+
+    nodes, guests = proxmox_helper.link_guests(
+        clusters,
+        hosts,
+        {key: site for key, (site, _) in sites.items()},
+        [x["name"] for x in labyrinth["locations"].find({})],
+    )
+    return nodes, guests, sites, unifi
+
+
 @app.route("/inventory/", methods=["GET"])
 @requires_auth_read
 def inventory():
@@ -3328,44 +3379,32 @@ def inventory():
           reachability for what it covers: offline there means down, connected
           means up even when pings go unanswered
         - `proxmox` is the cached node -> VM/LXC tree, with nodes and guests matched
-          to hosts by explicit proxmox_node/proxmox_vmid, else by short hostname
+          to hosts by proxmox_helper.link_guests, as in the guest checks
     """
     labyrinth = db["labyrinth"]
     hosts = list(labyrinth["hosts"].find({}))
     by_key = {x["mac"]: x for x in hosts}
 
-    def short_name(name):
-        return str(name or "").strip().lower().split(".")[0]
-
-    by_name = {}
-    explicit = {"proxmox_node": {}, "proxmox_vmid": {}}
     for host in hosts:
         host["_live"] = {"key": host["mac"], "proxmox": None, "parent": ""}
-        if short_name(host.get("host")):
-            by_name.setdefault(short_name(host.get("host")), host)
-        for field in explicit:
-            if host.get(field) not in ("", None):
-                explicit[field].setdefault(str(host[field]), []).append(host)
 
     rc = redis.Redis(host=os.environ.get("REDIS_HOST") or "redis")
 
     # Proxmox: physical nodes and the VMs/LXCs on them, from the refresh cache
+    clusters = [
+        (
+            cluster,
+            proxmox_helper.get_cached_proxmox_disk_data(cluster, redis_client=rc)
+            or {"error": "No cached Proxmox data yet"},
+        )
+        for cluster in labyrinth["proxmox_clusters"].find({})
+    ]
+    node_links, guest_links, sites, unifi = _link_proxmox(clusters, hosts, rc)
     proxmox = []
-    for cluster in labyrinth["proxmox_clusters"].find({}):
-        cluster_names = {"", str(cluster["_id"]), str(cluster.get("name"))}
-
-        def match(field, value, name):
-            for host in explicit[field].get(str(value), []):
-                if str(host.get("proxmox_cluster") or "") in cluster_names:
-                    return host
-            return by_name.get(short_name(name))
-
-        payload = proxmox_helper.get_cached_proxmox_disk_data(
-            cluster, redis_client=rc
-        ) or {"error": "No cached Proxmox data yet"}
+    for cluster, payload in clusters:
         nodes = []
         for node in payload.get("nodes") or []:
-            node_host = match("proxmox_node", node.get("name"), node.get("name"))
+            node_host = node_links.get((str(cluster["_id"]), node.get("name")))
             if node_host:
                 node_host["_live"]["proxmox"] = {
                     "cluster": cluster.get("name"),
@@ -3379,11 +3418,13 @@ def inventory():
                 ("lxc", node.get("containers")),
             ):
                 for guest in items or []:
-                    guest_host = match(
-                        "proxmox_vmid", guest.get("id"), guest.get("name")
-                    )
-                    if guest_host is node_host:
-                        guest_host = None
+                    matches, _ = guest_links[
+                        (
+                            str(cluster["_id"]),
+                            proxmox_helper.link_text(guest.get("id")),
+                        )
+                    ]
+                    guest_host = matches[0] if matches else None
                     if guest_host:
                         guest_host["_live"]["proxmox"] = {
                             "cluster": cluster.get("name"),
@@ -3424,10 +3465,6 @@ def inventory():
             }
         )
 
-    _, unifi = unifi_helper.link(
-        list(labyrinth["unifi_controllers"].find({})), hosts, rc
-    )
-
     # Judged services, as shown on the main dashboard
     judged = {}
     for subnet in json.loads(unwrap(dashboard)()[0]):
@@ -3435,11 +3472,6 @@ def inventory():
             for host in group.get("hosts", []):
                 judged[host["mac"]] = host
 
-    subnet_locations = {
-        x["subnet"]: x["location"]
-        for x in labyrinth["subnets"].find({})
-        if x.get("location")
-    }
     alive_records = {
         k.decode(): json.loads(v) for k, v in rc.hgetall(alive.ALIVE_KEY).items()
     }
@@ -3448,15 +3480,7 @@ def inventory():
         live = host["_live"]
         live["unifi"] = unifi.get(host["mac"])
         seen = live["unifi"] or {}
-        if host.get("location"):
-            live["location"], live["location_source"] = host["location"], "explicit"
-        elif seen.get("location"):
-            live["location"], live["location_source"] = seen["location"], "unifi"
-        elif subnet_locations.get(host.get("subnet")):
-            live["location"] = subnet_locations[host["subnet"]]
-            live["location_source"] = "subnet"
-        else:
-            live["location"], live["location_source"] = "", ""
+        live["location"], live["location_source"] = sites[host["mac"]]
 
         kind = (live["proxmox"] or {}).get("kind")
         live["type"] = (
@@ -3938,18 +3962,21 @@ def refresh_proxmox_disk_space():
 
 def _proxmox_guests_with_matches():
     """
-    Flatten every VM/LXC across all Proxmox clusters and match each one by
-    name to Labyrinth hosts. Shared by the Telegraf and Graylog checks.
+    Flatten every VM/LXC across all Proxmox clusters, each with the Labyrinth
+    hosts it is (proxmox_helper.link_guests). Shared by the Telegraf and
+    Graylog checks and the guest deployments.
     """
     hosts = list(db["labyrinth"]["hosts"].find({}))
     clusters = list(db["labyrinth"]["proxmox_clusters"].find({}))
     redis_client = proxmox_helper.get_redis_client()
+    payloads = [
+        proxmox_helper.get_proxmox_disk_data_cached(cluster, redis_client=redis_client)
+        for cluster in clusters
+    ]
+    _, links, _, _ = _link_proxmox(list(zip(clusters, payloads)), hosts, redis_client)
     guests, errors = [], []
 
-    for cluster in clusters:
-        data = proxmox_helper.get_proxmox_disk_data_cached(
-            cluster, redis_client=redis_client
-        )
+    for cluster, data in zip(clusters, payloads):
         cluster_name = cluster.get("name")
         if data.get("error"):
             errors.append({"cluster_name": cluster_name, "error": data.get("error")})
@@ -3958,18 +3985,14 @@ def _proxmox_guests_with_matches():
         for node in data.get("nodes", []):
             for kind, key in [("vm", "vms"), ("lxc", "containers")]:
                 for guest in node.get(key, []):
-                    names = set()
-                    name = _normalize_match_string(guest.get("name"))
-                    if name:
-                        names.add(name)
-                        names.add(name.split(".")[0])
-
-                    matches = [
-                        m
-                        for m in (
-                            aws_helper._build_host_match(h, set(), names) for h in hosts
+                    linked, reason = links[
+                        (
+                            str(cluster["_id"]),
+                            proxmox_helper.link_text(guest.get("id")),
                         )
-                        if m
+                    ]
+                    matches = [
+                        aws_helper._describe_host_match(h, [reason]) for h in linked
                     ]
                     guests.append(
                         {
@@ -3995,28 +4018,80 @@ def _proxmox_guests_with_matches():
 
 
 def _latest_metric_by_host(query):
-    """Map each reporting IP / hostname to its newest metrics-latest entry."""
-    latest = {}
+    """
+    Newest metrics-latest entry by the reporter's `mac`, `ip` and `host` tag.
+        - A metric whose mac tag is a host's key is that host's alone.  Its ip
+          tag is the address its Telegraf config was generated with, which may
+          be another device's by now, so only the other metrics go by ip/host
+        - The finder's own port scans (SCAN_METRIC) are not a report from the host
+    """
+    keys = {
+        _normalize_match_string(x.get("mac")) for x in db["labyrinth"]["hosts"].find({})
+    } - {""}
+    latest = {"mac": {}, "ip": {}, "host": {}}
     for item in db["labyrinth"]["metrics-latest"].find(query):
         stamp = item.get("timestamp")
-        if not isinstance(stamp, datetime.datetime):
+        if not isinstance(stamp, datetime.datetime) or item.get("name") == SCAN_METRIC:
             continue
-        for field in ["ip", "host"]:
-            key = _normalize_match_string((item.get("tags") or {}).get(field))
-            if key and (key not in latest or stamp > latest[key]["timestamp"]):
-                latest[key] = item
+        tags = item.get("tags") or {}
+        owned = _normalize_match_string(tags.get("mac")) in keys
+        for field in ["mac"] if owned else ["ip", "host"]:
+            key = _normalize_match_string(tags.get(field))
+            found = latest[field].get(key)
+            if key and (found is None or stamp > found["timestamp"]):
+                latest[field][key] = item
     return latest
 
 
 def _latest_metric_for_matches(matches, latest):
-    """Newest metric reported by any of a guest's matched Labyrinth hosts."""
+    """
+    Newest metric reported by any of a guest's matched Labyrinth hosts, each
+    found by its key, else its IP, else its hostname.
+    """
     found = None
     for m in matches:
-        for value in [m.get("ip"), m.get("host")]:
-            item = latest.get(_normalize_match_string(value))
-            if item and (found is None or item["timestamp"] > found["timestamp"]):
-                found = item
+        for field in ["mac", "ip", "host"]:
+            item = latest[field].get(_normalize_match_string(m.get(field)))
+            if item:
+                if found is None or item["timestamp"] > found["timestamp"]:
+                    found = item
+                break
     return found
+
+
+GRAYLOG_CHECK_SETTING = "proxmox_graylog_check"
+# Named after the Graylog check it began with; it covers both guest checks
+GUEST_DEFERRALS_SETTING = "proxmox_graylog_deferrals"
+
+
+def _json_setting(name, default):
+    """A setting saved as JSON text, or `default` when it is unset or blank."""
+    row = db["labyrinth"]["settings"].find_one({"name": name})
+    value = row.get("value") if row else None
+    if isinstance(value, str) and value.strip():
+        value = json.loads(value)
+    return value or default
+
+
+def _apply_guest_deferrals(guests):
+    """
+    Marks the guests left out of the checks on purpose as "deferred", unless
+    they pass or are stopped anyway, keeping what the check found in
+    `result_status`.  Returns every saved deferral, expired ones included.
+    """
+    deferrals = _json_setting(GUEST_DEFERRALS_SETTING, [])
+    today = datetime.date.today().isoformat()
+    active = {
+        (str(d.get("cluster_name")), str(d.get("id"))): d
+        for d in deferrals
+        if not d.get("until") or str(d.get("until")) >= today
+    }
+    for guest in guests:
+        guest["deferral"] = active.get((str(guest["cluster_name"]), str(guest["id"])))
+        guest["result_status"] = guest["check_status"]
+        if guest["deferral"] and guest["check_status"] not in ["ok", "stopped"]:
+            guest["check_status"] = "deferred"
+    return deferrals
 
 
 @app.route("/disk-space/proxmox/telegraf-check", methods=["GET"])
@@ -4025,7 +4100,8 @@ def _latest_metric_for_matches(matches, latest):
 def get_proxmox_telegraf_check():
     """
     Check that every Proxmox VM/LXC maps to a monitored Labyrinth host that is
-    actively reporting Telegraf metrics.
+    actively reporting Telegraf metrics.  Guests can be deferred, as in the
+    Graylog check.
     """
     try:
         stale_minutes = int(request.args.get("stale_minutes", 15))
@@ -4050,12 +4126,21 @@ def get_proxmox_telegraf_check():
             else:
                 guest["check_status"] = "ok"
 
+        deferrals = _apply_guest_deferrals(guests)
+
         summary = {
             "cluster_count": len(clusters),
             "guest_count": len(guests),
             "stale_minutes": stale_minutes,
         }
-        for status in ["ok", "unmatched", "not_monitored", "no_telegraf", "stopped"]:
+        for status in [
+            "ok",
+            "unmatched",
+            "not_monitored",
+            "no_telegraf",
+            "deferred",
+            "stopped",
+        ]:
             summary[f"{status}_count"] = len(
                 [g for g in guests if g["check_status"] == status]
             )
@@ -4070,6 +4155,7 @@ def get_proxmox_telegraf_check():
                     "guests": guests,
                     "errors": errors,
                     "summary": summary,
+                    "deferrals": deferrals,
                 },
                 default=str,
             ),
@@ -4077,10 +4163,6 @@ def get_proxmox_telegraf_check():
         )
     except Exception as e:
         return json.dumps({"error": "Failed to run Telegraf check"}), 500
-
-
-GRAYLOG_CHECK_SETTING = "proxmox_graylog_check"
-GRAYLOG_DEFERRALS_SETTING = "proxmox_graylog_deferrals"
 
 
 @app.route("/disk-space/proxmox/graylog-check", methods=["GET"])
@@ -4096,28 +4178,10 @@ def get_proxmox_graylog_check():
     date or permanently.
     """
     try:
-        settings, deferrals = {}, []
-        for name in [GRAYLOG_CHECK_SETTING, GRAYLOG_DEFERRALS_SETTING]:
-            row = db["labyrinth"]["settings"].find_one({"name": name})
-            value = row.get("value") if row else None
-            if isinstance(value, str) and value.strip():
-                value = json.loads(value)
-            if name == GRAYLOG_CHECK_SETTING:
-                settings = value or {}
-            else:
-                deferrals = value or []
-
+        settings = _json_setting(GRAYLOG_CHECK_SETTING, {})
         metric_name = settings.get("metric_name") or "check_graylog"
         stale_hours = float(settings.get("stale_hours") or 24)
-        now = datetime.datetime.now()
-        cutoff = now - datetime.timedelta(hours=stale_hours)
-        today = now.date().isoformat()
-
-        active_deferrals = {
-            (str(d.get("cluster_name")), str(d.get("id"))): d
-            for d in deferrals
-            if not d.get("until") or str(d.get("until")) >= today
-        }
+        cutoff = datetime.datetime.now() - datetime.timedelta(hours=stale_hours)
 
         clusters, guests, errors = _proxmox_guests_with_matches()
         latest = _latest_metric_by_host({"name": metric_name})
@@ -4128,29 +4192,21 @@ def get_proxmox_graylog_check():
             guest["graylog_last_seen"] = metric["timestamp"] if metric else None
             guest["graylog_fields"] = fields
             guest["graylog_target"] = ((metric or {}).get("tags") or {}).get("target")
-            guest["deferral"] = active_deferrals.get(
-                (str(guest["cluster_name"]), str(guest["id"]))
-            )
 
             if not guest["running"]:
-                status = "stopped"
+                guest["check_status"] = "stopped"
             elif not guest["matched"]:
-                status = "unmatched"
+                guest["check_status"] = "unmatched"
             elif metric is None:
-                status = "not_deployed"
+                guest["check_status"] = "not_deployed"
             elif metric["timestamp"] < cutoff:
-                status = "stale"
+                guest["check_status"] = "stale"
             elif str(fields.get("ok")) in ["1", "True", "true"]:
-                status = "ok"
+                guest["check_status"] = "ok"
             else:
-                status = "failing"
+                guest["check_status"] = "failing"
 
-            guest["result_status"] = status
-            guest["check_status"] = (
-                "deferred"
-                if guest["deferral"] and status not in ["ok", "stopped"]
-                else status
-            )
+        deferrals = _apply_guest_deferrals(guests)
 
         summary = {
             "cluster_count": len(clusters),
