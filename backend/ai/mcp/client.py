@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -829,7 +830,11 @@ class LabyrinthClient:
     # Settings, themes, icons
 
     # Settings with their own validated tools
-    RESERVED_SETTINGS = (serve.watcher.BACKOFF_SETTING, "manual_disk_host_")
+    RESERVED_SETTINGS = (
+        serve.watcher.BACKOFF_SETTING,
+        serve.outage_watch.SETTING,
+        "manual_disk_host_",
+    )
 
     def get_settings(self, name: str = "") -> Dict[str, Any]:
         if name:
@@ -946,6 +951,35 @@ class LabyrinthClient:
     def delete_unifi_controller(self, controller_id: str) -> str:
         call(serve.delete_unifi_controller, controller_id, decode=False)
         return "Success"
+
+    # Lines & cameras (outage_watch.py)
+
+    def get_outage_watch(self, check: bool = False) -> Dict[str, Any]:
+        """The state of every watched line and camera, with readable local times"""
+        data = call(serve.check_outages if check else serve.outage_status)
+
+        def readable(entry, *fields):
+            for field in fields:
+                if entry[field]:
+                    moment = datetime.fromtimestamp(entry[field]).astimezone()
+                    entry[field] = moment.isoformat(timespec="seconds")
+
+        readable(data, "ran_at", "mail_failed_since")
+        for source in data["sources"]:
+            readable(source, "since", "expires")
+        for item in data["items"]:
+            readable(item, "since")
+        return data
+
+    def save_outage_source(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return call(serve.create_edit_outage_source, data)
+
+    def delete_outage_source(self, source_id: str) -> str:
+        call(serve.delete_outage_source, source_id, decode=False)
+        return "Success"
+
+    def save_outage_settings(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        return call(serve.save_outage_settings, method="POST", json=data)
 
     # File writes: playbooks, Telegraf configs, map images and icons
 

@@ -36,6 +36,7 @@ import proxmox_disk_check
 import aws_helper
 import ec2_unmatched_check
 import unifi_helper
+import outage_watch
 
 from ai.ai_settings import get_ai_alert_settings
 from ai.ai_pipeline import send_simple_test_email, send_full_test_email
@@ -3112,6 +3113,13 @@ def _move_unifi_sites(old, new):
             )
 
 
+def _move_outage_sources(old, new):
+    """Gives a renamed location's lines & cameras sources its new name, or none when `new` is blank"""
+    db["labyrinth"]["outage_sources"].update_many(
+        {"location": old}, {"$set": {"location": new}}
+    )
+
+
 @app.route("/location/", methods=["POST"])
 @requires_auth_write
 def create_edit_location(inp=""):
@@ -3188,6 +3196,7 @@ def create_edit_location(inp=""):
                 {"location": existing["name"]}, {"$set": {"location": name}}
             )
         _move_unifi_sites(existing["name"], name)
+        _move_outage_sources(existing["name"], name)
     for previous, new in renamed_racks.items():
         labyrinth["hosts"].update_many(
             {"location": name, "rack": previous}, {"$set": {"rack": new}}
@@ -3227,6 +3236,7 @@ def delete_location(location_id):
         {"location": found["name"]}, {"$set": {"location": ""}}
     )
     _move_unifi_sites(found["name"], "")
+    _move_outage_sources(found["name"], "")
     return "Success", 200
 
 
@@ -5344,6 +5354,247 @@ def refresh_unifi():
     for controller in db["labyrinth"]["unifi_controllers"].find({}):
         unifi_helper.refresh(controller, rc)
     return unwrap(unifi_status)()
+
+
+## Lines & cameras
+#
+# Cron reads the sources every minute and tells people about outages
+# (outage_watch.py); these routes manage the sources and show the state.  The
+# router's key and Kremlin's token never leave the backend.
+
+
+def _outage_view(state):
+    """outage_watch.view() plus the settings and who gets the emails"""
+    cfg = outage_watch.get_settings(db)
+    sources = list(db["labyrinth"]["outage_sources"].find({}, sort=[("name", 1)]))
+    return (
+        json.dumps(
+            {
+                **outage_watch.view(state, sources),
+                "settings": cfg,
+                "recipients": outage_watch.get_recipients(db, cfg),
+            },
+            default=str,
+        ),
+        200,
+    )
+
+
+@app.route("/outage-watch/", methods=["GET"])
+@requires_auth_read
+def outage_status():
+    """The sources (without secrets), every line's and camera's present state, and the settings"""
+    rc = redis.Redis(host=os.environ.get("REDIS_HOST") or "redis")
+    return _outage_view(outage_watch.load(rc))
+
+
+@app.route("/outage-watch/check/", methods=["POST"])
+@requires_auth_write
+def check_outages():
+    """
+    Asks every source right now and answers as outage_status() does
+        - Sends nothing and saves nothing: only the cron run moves the clocks
+    """
+    rc = redis.Redis(host=os.environ.get("REDIS_HOST") or "redis")
+    state, _ = outage_watch.decide(
+        outage_watch.load(rc),
+        outage_watch.fetch_all(db, rc),
+        time.time(),
+        outage_watch.get_settings(db),
+    )
+    return _outage_view(state)
+
+
+@app.route("/outage-watch/source/", methods=["POST"])
+@requires_auth_admin
+def create_edit_outage_source(inp=""):
+    """
+    Creates a source of lines or cameras, or updates one when `_id` is given
+        - `type` (fixed once created) is "opnsense" (`url`, `key`, `secret`),
+          "unifi" (`controller`, a UniFi controller with Protect on), or
+          "kremlin" (`url` of its MCP server, `token`)
+        - A blank key, secret or token keeps the saved one, unless the URL
+          changes: saved secrets are never sent to a new address
+        - `items` changes only the lines and cameras it lists: `name` is a name
+          of their own, `watch` false leaves one alone.  `watch` null goes back
+          to the default: all but IPv6 lines are watched
+    """
+    if inp != "":
+        data = inp
+    else:  # pragma: no cover
+        data = json.loads(request.form.get("data"))
+
+    sources = db["labyrinth"]["outage_sources"]
+    existing = {}
+    if data.get("_id"):
+        try:
+            object_id = _validate_object_id(str(data["_id"]))
+        except ValueError:
+            return "Invalid source ID", 400
+        existing = sources.find_one({"_id": object_id})
+        if not existing:
+            return "Source not found", 404
+
+    def given(field, default=""):
+        return data[field] if field in data else existing.get(field, default)
+
+    name = str(given("name") or "").strip()
+    if not name:
+        return "A source needs a name", 407
+    kind = existing.get("type") or data.get("type")
+    if kind not in outage_watch.TYPES:
+        return "type must be opnsense, unifi or kremlin", 407
+    location = str(given("location") or "").strip()
+    if location and not db["labyrinth"]["locations"].find_one({"name": location}):
+        return "Unknown location", 404
+    doc = {
+        "name": name,
+        "name_key": name.casefold(),
+        "type": kind,
+        "location": location,
+    }
+
+    if kind == "unifi":
+        try:
+            controller_id = _validate_object_id(str(given("controller") or ""))
+        except ValueError:
+            return "Choose a UniFi controller", 407
+        controller = db["labyrinth"]["unifi_controllers"].find_one(
+            {"_id": controller_id}
+        )
+        if not controller or not controller.get("protect"):
+            return "Choose a UniFi controller whose Protect cameras are watched", 407
+        doc["controller"] = str(controller["_id"])
+    else:
+        url = urllib.parse.urlsplit(str(given("url") or "").strip())
+        path = url.path.rstrip("/")
+        if (
+            url.scheme not in ("http", "https")
+            or not url.netloc
+            or "@" in url.netloc
+            or url.query
+            or url.fragment
+            or (path and kind == "opnsense")
+        ):
+            return (
+                "The URL must be just the router's address, e.g. https://192.168.1.1, "
+                "or that of Kremlin's MCP server, e.g. "
+                "https://kremlin.example.com/kremlin-mcp/mcp",
+                407,
+            )
+        doc["url"] = "{}://{}{}".format(url.scheme, url.netloc, path)
+        # A router's certificate is mostly self-signed, Kremlin's a real one
+        doc["verify_ssl"] = bool(given("verify_ssl", kind == "kremlin"))
+        # Saved secrets stay with the URL they were entered for, so an admin
+        # cannot send ones they are unable to read to an address of their choosing
+        keep = existing.get("url") == doc["url"]
+        for field in ("key", "secret") if kind == "opnsense" else ("token",):
+            doc[field] = str(data.get(field) or "").strip() or (
+                existing.get(field, "") if keep else ""
+            )
+            if not doc[field]:
+                return (
+                    "Enter the API key and secret, or Kremlin's token"
+                    + (" again for the new URL" if existing and not keep else ""),
+                    407,
+                )
+            # They go into HTTP headers
+            if not re.fullmatch(r"[!-~]+", doc[field]):
+                return "A key or token has no spaces or special characters", 407
+
+    items = {x["id"]: x for x in existing.get("items") or []}
+    changes = data.get("items") or []
+    if not isinstance(changes, list):
+        return "items must be a list of {id, name, watch}", 407
+    for change in changes:
+        if (
+            not isinstance(change, dict)
+            or not str(change.get("id") or "").strip()
+            or change.get("watch") not in (True, False, None)
+        ):
+            return "items must be a list of {id, name, watch}", 407
+        item = items.setdefault(str(change["id"]), {"id": str(change["id"])})
+        if "name" in change:
+            item["name"] = " ".join(str(change["name"] or "").split())[:80]
+        if "watch" in change:
+            item["watch"] = change["watch"]
+    doc["items"] = list(items.values())
+
+    clash = sources.find_one({"name_key": doc["name_key"]})
+    if clash and str(clash["_id"]) != str(existing.get("_id")):
+        return "A source with that name already exists", 409
+
+    doc["updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    if not existing:
+        doc["created"] = doc["updated"]
+        return json.dumps({"_id": str(sources.insert_one(doc).inserted_id)}), 200
+
+    sources.update_one({"_id": existing["_id"]}, {"$set": doc})
+    if kind == "kremlin":
+        rc = redis.Redis(host=os.environ.get("REDIS_HOST") or "redis")
+        if doc["token"] != existing["token"]:
+            rc.delete(outage_watch.NAMES_ASKED_KEY.format(existing["_id"]))
+        if doc["url"] != existing["url"]:
+            rc.delete(outage_watch.NAMES_KEY.format(existing["_id"]))
+    return json.dumps({"_id": str(existing["_id"])}), 200
+
+
+@app.route("/outage-watch/source/<source_id>", methods=["DELETE"])
+@requires_auth_admin
+def delete_outage_source(source_id):
+    """Deletes a source; the next cron run forgets what it watched"""
+    try:
+        object_id = _validate_object_id(source_id)
+    except ValueError:
+        return "Invalid source ID", 400
+    if (
+        not db["labyrinth"]["outage_sources"]
+        .delete_one({"_id": object_id})
+        .deleted_count
+    ):
+        return "Source not found", 404
+    redis.Redis(host=os.environ.get("REDIS_HOST") or "redis").delete(
+        outage_watch.NAMES_KEY.format(object_id),
+        outage_watch.NAMES_ASKED_KEY.format(object_id),
+    )
+    return "Success", 200
+
+
+@app.route("/outage-watch/settings", methods=["POST"])
+@requires_auth_admin
+def save_outage_settings():
+    """
+    Saves who gets the emails and when an outage is told
+        - JSON with any of `recipients` (comma separated; blank uses the hourly
+          AI summary's), `down_minutes` and `picture_minutes`
+        - Parsed whatever the Content-Type: Helper.apiPost sends none
+    """
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        return json.dumps({"error": ERROR_INVALID_JSON_BODY}), 400
+    cfg = outage_watch.get_settings(db)
+    cfg.update({k: data[k] for k in outage_watch.DEFAULTS if k in data})
+    if not all(
+        isinstance(cfg[x], (int, float))
+        and not isinstance(cfg[x], bool)
+        and 1 <= cfg[x] <= 1440
+        for x in ("down_minutes", "picture_minutes")
+    ):
+        return json.dumps({"error": "Both times must be 1 to 1440 minutes"}), 400
+    if not isinstance(cfg["recipients"], str) or not all(
+        re.fullmatch(r"[^\s@,]+@[^\s@,]+", x.strip())
+        for x in cfg["recipients"].split(",")
+        if x.strip()
+    ):
+        return (
+            json.dumps(
+                {"error": "Recipients must be email addresses, comma separated"}
+            ),
+            400,
+        )
+    db["labyrinth"]["settings"].delete_one({"name": outage_watch.SETTING})
+    db["labyrinth"]["settings"].insert_one({"name": outage_watch.SETTING, "value": cfg})
+    return json.dumps(cfg), 200
 
 
 if __name__ == "__main__":  # pragma: no cover

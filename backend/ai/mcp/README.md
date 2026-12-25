@@ -251,9 +251,10 @@ A map is a floor plan image with devices placed on it. Positions are percentages
 - `mcp_list_proxmox_clusters` - Configured clusters, without token secrets
 - `mcp_get_ec2_instances` - EC2 instances across AWS accounts with host matches
 - `mcp_get_unifi(refresh, include_ports)` - UniFi sites' devices (state, uplink and port, clients, how much connects through each), Protect cameras and current problems; `include_ports` adds what is plugged into every switch port
+- `mcp_get_outage_watch(check)` - Internet lines and cameras: each one's state, since when, and whether people were told; sources that can't be seen; `check` asks them all now (sends nothing)
 
 ### Settings and Integrations
-- `mcp_get_settings(name)` / `mcp_save_setting(name, value)` / `mcp_delete_setting(name)` - Generic settings (port_stale_hours, disk space threshold/recipients, proxmox_tag, QEMU agent exceptions, ec2_alert_recipients, ...); backoff and manual disk hosts must use their own tools
+- `mcp_get_settings(name)` / `mcp_save_setting(name, value)` / `mcp_delete_setting(name)` - Generic settings (port_stale_hours, disk space threshold/recipients, proxmox_tag, QEMU agent exceptions, ec2_alert_recipients, ...); backoff, lines & cameras and manual disk hosts must use their own tools
 - `mcp_list_themes` / `mcp_save_theme(theme_json)` / `mcp_delete_theme(name)` - Dashboard color themes
 - `mcp_list_icons` / `mcp_upload_icon(name, svg)` / `mcp_delete_icon(name)` - Host and group icons. Icons are served publicly, so SVGs with scripts, event handlers, `foreignObject` or `javascript:` links are refused
 - `mcp_resolve_name(name)` - DNS lookup from inside the Labyrinth network
@@ -262,8 +263,9 @@ A map is a floor plan image with devices placed on it. Positions are percentages
 - `mcp_save_proxmox_cluster(cluster_json)` / `mcp_delete_proxmox_cluster(cluster_id)` - Add, update (by `_id`) or delete a cluster
 - `mcp_get_aws_settings` / `mcp_save_aws_account(account_json)` / `mcp_delete_aws_account(account_id)` - AWS accounts and EC2 alert recipients
 - `mcp_list_unifi_controllers` / `mcp_save_unifi_controller(controller_json)` / `mcp_delete_unifi_controller(controller_id)` - UniFi consoles (`"network": false` for one that runs only Protect, such as an NVR)
+- `mcp_save_outage_source(source_json)` / `mcp_delete_outage_source(source_id)` / `mcp_save_outage_settings(settings_json)` - Sources of lines and cameras (OPNsense, UniFi Protect, Kremlin), own names and what is not in use; recipients and the two times
 
-Secrets are write-only: the Proxmox token secret, AWS keys and UniFi key/password can be set, never read back, and a blank one on update keeps the saved one.
+Secrets are write-only: the Proxmox token secret, AWS keys, UniFi key/password, router keys and Kremlin's token can be set, never read back, and a blank one on update keeps the saved one.
 
 Deliberately not exposed:
 - Secrets that would leave the backend: the Telegraf key, the Alertmanager password and `alertmanager.yml` (it holds SMTP/Slack credentials), uploading or reading become/ssh/totp files

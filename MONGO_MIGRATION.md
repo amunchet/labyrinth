@@ -253,7 +253,7 @@ Demand is `POSTGRES_POOL_MAX` per *process*, not per container:
 |---|---|
 | `backend` | 8 gunicorn workers |
 | `mcp` | 1 (production sets `POSTGRES_POOL_MAX: 4` - tools run on threads, one per connection) |
-| `cron` | up to ~5 overlapping on the same minute (finder, bulk_write, proxmox_refresh x2, unifi_refresh - which keeps its pool while it polls the UniFi controllers); the finder is resident, and briefly two of them while one recycles (see `FINDER_MAX_RUNTIME_SECONDS`) |
+| `cron` | up to ~6 overlapping on the same minute (finder, bulk_write, proxmox_refresh x2, unifi_refresh and outage_watch - which keep their pools while they poll); the finder is resident, and briefly two of them while one recycles (see `FINDER_MAX_RUNTIME_SECONDS`) |
 
 At the previous hardcoded pool max of 5 that is `13 x 5 = 65` against an
 effective ~47 (50 minus `superuser_reserved_connections`) - i.e. the stack
