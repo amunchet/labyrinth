@@ -164,7 +164,8 @@ docker-compose -f docker-compose-production.yml up --build -d
 **Authentication:**
 - Three permission levels: `PERM_READ`, `PERM_WRITE`, `PERM_ADMIN`, applied via `@requires_auth_read`/`@requires_auth_write`/`@requires_auth_admin` decorators (Auth0 JWT validation in `backend/common/auth.py`).
 - Telegraf metrics ingestion instead uses header auth (`requires_header`, checks `TELEGRAF_KEY`).
-- On an auth failure `_requires_auth` calls `error_func` with the failed route's URL arguments, so `error_func` must accept extra keyword arguments; otherwise every protected route with a URL parameter answers a missing/expired token with a 500 instead of 401/471.
+- `backend/test/test_33_route_permissions.py` lists which routes admit `read` and `write` and runs the real check on every route, so a new route guarded by either must be added there. A route that changes anything never takes `read`.
+- On an auth failure `_requires_auth` calls `error_func` with the failed route's URL arguments, so `error_func` must accept extra keyword arguments; otherwise every protected route with a URL parameter answers a missing/expired token with a 500 instead of 401/471. For the same reason no URL argument may be named `code` or `msg`.
 
 **Error responses:**
 - Never put a submitted value or a caught exception's text into a response. Flask sends a returned string as `text/html`, so echoing input is reflected XSS (CodeQL `py/reflective-xss`, Sonar S5131), and `str(e)` is flagged as stack-trace exposure. Return fixed text that says what is allowed instead; validators such as `_clean_inventory_fields` return a message rather than raising. CodeQL reads a returned `(body, status)` tuple as one body, so a status taken from the request is flagged too.
@@ -181,6 +182,7 @@ docker-compose -f docker-compose-production.yml up --build -d
 **Telegraf config management:**
 - Master config at `/src/uploads/master.conf` (TOML), parsed by `backend/services.py` (handles duplicates, multiline arrays, preserves comments).
 - Per-host configs are generated from the master template plus service definitions; the TOML structure is stored in Redis for UI editing.
+- The structure is Redis `master.data`; its comments are the hash `master.comments`, by dotted name, and `get_comment` reads only that.
 
 **Ansible integration:**
 - Playbooks under `/src/uploads/ansible/`, vault files under `/src/uploads/become/`.
@@ -191,6 +193,8 @@ docker-compose -f docker-compose-production.yml up --build -d
 - ansible-runner sets `ANSIBLE_HOST_KEY_CHECKING=False`, and the resulting `-o StrictHostKeyChecking=no` lands ahead of `ansible_ssh_common_args`. ssh takes the first value, so a play that pins host keys must also set `ansible_host_key_checking: true`. Without it, an unusable pin (a pasted fingerprint, a truncated key) lets the password go to any host.
 
 **Network scanning:**
+- A subnet is checked by `valid_subnet` (`common/hostnames.py`) both where it is saved (`create_edit_subnet`, `create_edit_host`) and in `finder.scan`, because it becomes an nmap argument. Any new path that stores a subnet needs the same check.
+- `alive.ping` refuses text that can be neither an address nor a name (`valid_ping_target`, `common/hostnames.py`). `check_host` then logs that host and records it as down with the reason, and the run goes on.
 - `backend/finder.py` runs an nmap ping sweep (`parse_ping_results`) followed by an all-ports scan of whatever answered, streams progress into Redis (`output-{subnet}`, appended, capped, TTL'd), and updates the `hosts` collection/table with discovered IPs/MACs. Triggered via `/scan/` or the cron job.
 - Host identity (`reconcile_hosts`): a scanned host is matched on **hostname first** (within its /24, and only when the name answers at one IP in that scan), then real MAC, then IP. A DHCP host that moved keeps its record and key (`mac`, which is the IP for every host nmap couldn't see a MAC for - i.e. any routed subnet) and only its `ip` is updated; Telegraf metrics keep matching because they are tagged with that key. Same-name records in a /24, plus unnamed unmonitored records at the IP the name now answers on, are merged into the monitored/most-configured one; uplinks and map placements that pointed at a merged-away record are moved to the kept one. A new host whose IP key is still held by a moved host gets a generated `device-` key. Name comparison (`common/hostnames.py`) treats a bare name as matching the first label of an FQDN.
 - `main()` is a resident process (`scan_subnets(loop=True)`): every subnet gets its own worker thread that rescans as soon as its previous scan finishes, so **each subnet's rescan interval is however long its own scan takes** - a five-minute subnet does not wait for a two-hour subnet. Cron still fires `finder.py` every minute, but the `labyrinth_finder_lock` Redis lock (`common/single_run.py`, heartbeat-extended) makes every tick a no-op while the resident finder is alive. The old "one pass per cron tick" design was there because a fixed 3600s lock TTL let a new resident finder start every hour; the heartbeat lock is what makes a single resident finder safe again - don't reintroduce a fixed `ex=` TTL.

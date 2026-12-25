@@ -26,7 +26,7 @@ import watcher
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
-from common.hostnames import same_subnet
+from common.hostnames import same_subnet, valid_ping_target
 
 ALIVE_KEY = "alive"
 DNS_KEY = "alive-dns:"
@@ -39,7 +39,10 @@ def ping(host):
     """
     Returns True if host (str) responds to a ping request.
     Remember that a host may not respond to a ping (ICMP) request even if the host name is valid.
+    Raises ValueError for text that cannot be an address or a name.
     """
+    if not valid_ping_target(host):
+        raise ValueError("Not an address or a name: {!r}".format(host))
 
     # Option for the number of packets as a function of
     param = "-n" if platform.system().lower() == "windows" else "-c"
@@ -131,7 +134,8 @@ def check_host(host, resolved=""):
           host that moved is found at its new IP.  One outside the host's /24 (a
           search-domain or container-name collision) is ignored in favour of the last known IP
         - A `check_alive_port` (stored as text by the UI) means a TCP check instead of ping
-        - An unusable port marks only this host down, with the reason, instead of failing every check
+        - An unusable port or address marks only this host down, with the reason, instead of
+          failing every check
     """
     address = resolved if same_subnet(resolved, host["ip"]) else host["ip"]
 
@@ -143,8 +147,13 @@ def check_host(host, resolved=""):
         "error": "",
     }
     if not port:
-        result["up"] = ping(address)
-    elif port.isdigit():
+        try:
+            result["up"] = ping(address)
+        except ValueError as exc:
+            print("Not pinging host {!r}: {}".format(host.get("mac"), exc))
+            result["up"] = False
+            result["error"] = "Invalid address"
+    elif port.isdecimal():
         result["up"] = check_port(address, int(port))
     else:
         result["up"] = False

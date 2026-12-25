@@ -169,6 +169,35 @@ class TestSubnetProcessing:
         assert len(subnet.split(".")) == 4
 
 
+class TestScanTarget:
+    """What `scan` hands nmap as its target."""
+
+    @pytest.mark.parametrize(
+        "subnet,target",
+        [
+            ("192.168.1", "192.168.1.0/24"),
+            ("192.168.0.0/22", "192.168.0.0/22"),
+            ("192.168.1.100", "192.168.1.100"),
+            ("192.168.1.*", "192.168.1.*"),
+            ("192.168.1.10-50", "192.168.1.10-50"),
+            ("plant-1.site.example.com", "plant-1.site.example.com"),
+        ],
+    )
+    def test_existing_formats_still_scan(self, subnet, target):
+        with patch("finder.subprocess.check_output", return_value="<nmaprun/>") as run:
+            assert finder.scan(subnet, lambda x: None) == []
+        assert run.call_args[0][0][-1] == target
+
+    @pytest.mark.parametrize("subnet", ["-sn", "--version", "10.0.0 -sn", "", None])
+    def test_stored_invalid_subnet_never_reaches_nmap(self, subnet):
+        log = []
+        with patch("finder.subprocess.check_output") as run:
+            with pytest.raises(ValueError):
+                finder.scan(subnet, log.append)
+        run.assert_not_called()
+        assert "not a valid scan target" in log[0]
+
+
 class TestScanSubnetsOnePass:
     """`loop=False` is what `/scan/` runs: every subnet once, then return.
 
