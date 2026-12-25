@@ -697,9 +697,10 @@ async def mcp_get_dashboard(
 ) -> List[Dict[str, Any]]:
     """
     Every subnet's groups and hosts with each service's judged state: ok,
-    failing, or stale (no metric in the window expected) - what the Home
-    dashboard and the watcher's alerts go by.  problems_only keeps just the
-    hosts with a service that is not ok.
+    failing, stale (no metric in the window expected), or undefined service
+    (the host lists a service name that has no service definition) - what the
+    Home dashboard and the watcher's alerts go by.  problems_only keeps just
+    the hosts with a service that is not ok.
     """
     return await _blocking(client.get_dashboard, subnet, problems_only)
 

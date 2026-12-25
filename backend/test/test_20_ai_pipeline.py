@@ -9,6 +9,7 @@ only through backend/ai/test/ (which isn't part of this gated suite).
 
 import json
 import os
+import time
 
 import pytest
 
@@ -235,6 +236,75 @@ def test_process_dashboard_resolves_service_names_and_slims_metrics():
         "state": False,
         "latest_metric": {"name": "bare"},
     }
+
+
+def one_failing_host(**fields):
+    """A dashboard holding one host whose one service fails"""
+    host = {"host": "h", "monitor": True, "services": [{"name": "svc", "state": False}]}
+    host.update(fields)
+    return [{"groups": [{"hosts": [host]}]}]
+
+
+def test_process_dashboard_monitor_matches_the_watcher():
+    """Only hosts the watcher alerts on (monitor reads as "true") are judged"""
+    hosts = [
+        {
+            "host": name,
+            "monitor": monitor,
+            "services": [{"name": "svc", "state": False}],
+        }
+        for name, monitor in [
+            ("bool", True),
+            ("string", "true"),
+            ("string-false", "false"),
+            ("string-False", "False"),
+            ("unset", None),
+        ]
+    ]
+    out = json.loads(ai_pipeline.process_dashboard([{"groups": [{"hosts": hosts}]}]))
+    assert [x["host"] for x in out] == ["bool", "string"]
+
+
+def test_process_dashboard_keeps_measured_values():
+    """The model sees what was measured, not only the threshold it failed"""
+    measured = {
+        "load5": 7.5,
+        "used_percent": 97.1,
+        "available_percent": 2.9,
+        "modification_time": 1700000000,
+        "packets_received": 0,
+        "size_bytes": 12,
+        "exists": False,
+    }
+    data = one_failing_host(
+        services=[
+            {
+                "name": "disk",
+                "state": False,
+                "latest_metric": {"fields": dict(measured, unrelated=1)},
+            }
+        ]
+    )
+    [entry] = json.loads(ai_pipeline.process_dashboard(data))
+    assert entry["failing"][1]["latest_metric"]["fields"] == measured
+
+
+def test_process_dashboard_flags_stale_data(capsys):
+    """A dashboard older than 30 minutes is flagged to the model, and logged"""
+    data = one_failing_host()
+    fresh = ai_pipeline.process_dashboard(data, generated_at=time.time() - 60)
+    assert json.loads(fresh)[0]["host"] == "h"
+    assert capsys.readouterr().out == ""
+
+    stale = ai_pipeline.process_dashboard(data, generated_at=time.time() - 3 * 3600)
+    note, body = stale.split("\n", 1)
+    assert note.startswith("NOTE:") and "180 minutes ago" in note
+    assert body == fresh
+    assert "180 minutes ago" in capsys.readouterr().out
+
+    # No recorded build time: never taken as current
+    unknown = ai_pipeline.process_dashboard(data, generated_at=0)
+    assert "unknown time" in unknown.split("\n", 1)[0]
 
 
 def test_render_email_html_empty_alerts():

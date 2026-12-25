@@ -63,6 +63,11 @@ def test_dashboard_states_and_problems_only(client):
                             "services": [
                                 {"name": "ping", "state": True},
                                 {"name": "disk", "state": -1},
+                                {
+                                    "name": "apt",
+                                    "state": -1,
+                                    "reason": "undefined service",
+                                },
                             ],
                         },
                         {
@@ -85,8 +90,9 @@ def test_dashboard_states_and_problems_only(client):
     assert full[0]["groups"][0]["hosts"][0]["services"] == [
         {"name": "ping", "state": "ok"},
         {"name": "disk", "state": "stale"},
+        {"name": "apt", "state": "undefined service"},
     ]
-    # Only the stale service survives, and healthy hosts/subnets drop out
+    # Only the problem services survive, and healthy hosts/subnets drop out
     assert problems == [
         {
             "subnet": "192.168.9",
@@ -99,7 +105,10 @@ def test_dashboard_states_and_problems_only(client):
                             "name": "core",
                             "ip": "192.168.9.6",
                             "monitor": False,
-                            "services": [{"name": "disk", "state": "stale"}],
+                            "services": [
+                                {"name": "disk", "state": "stale"},
+                                {"name": "apt", "state": "undefined service"},
+                            ],
                         }
                     ],
                 }
