@@ -2,6 +2,8 @@
 """
 Alert manager
 """
+
+from unittest.mock import mock_open, patch
 import os
 import json
 
@@ -46,6 +48,19 @@ def test_alertmanager_load():
     b = unwrap(serve.alertmanager_load)()
     assert b[1] == 200
     assert b[0] == a
+
+
+def test_alertmanager_load_stays_in_folder():
+    """
+    A file name cannot point outside /alertmanager
+    """
+    with patch("serve.os.path.exists", return_value=True), patch(
+        "builtins.open", mock_open(read_data="x")
+    ) as opened:
+        unwrap(serve.alertmanager_load)("../../etc/passwd")
+        opened.assert_called_once_with("/alertmanager/etc_passwd.yml")
+
+        assert unwrap(serve.alertmanager_load)("..")[1] == 400
 
 
 def test_alertmanager_save():

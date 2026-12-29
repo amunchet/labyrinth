@@ -1087,7 +1087,11 @@ def alertmanager_load(fname=""):
     """Return contents of configuration file"""
     url = "/alertmanager/alertmanager.yml"
     if fname != "":
-        url = "/alertmanager/{}.yml".format(fname.replace(".yml", ""))
+        # Keeps the name from reaching outside /alertmanager
+        safe_fname = secure_filename(fname.replace(".yml", ""))
+        if not safe_fname:
+            return "", 400
+        url = "/alertmanager/{}.yml".format(safe_fname)
     if not os.path.exists(url):
         return "", 200
     return open(url).read(), 200
@@ -3739,6 +3743,7 @@ def read_metric_counts(host):
             default=str,
         ),
         200,
+        {"Content-Type": "application/json"},
     )
 
 
