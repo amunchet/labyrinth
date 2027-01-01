@@ -12,16 +12,22 @@ cd /src/labyrinth && npm ci --ignore-scripts && npm rebuild canvas
 # echo "Running npm upgrade..."  # (intentionally disabled)
 
 if [[ -z "${TESTBED:-}" ]]; then
-  echo "Deleting dist..."
-  rm -rf dist
-
+  # Built in /tmp/dist, so the pages in dist stay up meanwhile, and stay as they
+  # are when the build fails.  --dest because a local vue.config.js makes Vue
+  # ignore package.json's outputDir, and it would then delete dist itself
   echo "Building vue app..."
-  npm run build
+  rm -rf /tmp/dist
+  npm run build -- --dest /tmp/dist
+  test -s /tmp/dist/index.html
 
-  echo "Moving from /tmp/dist..."
-  mkdir -p /src/labyrinth/dist
-  # package.json writes to /tmp/dist via vue.outputDir
-  mv /tmp/dist/* /src/labyrinth/dist
+  # Change what is in dist, never the folder itself: Caddy has this very folder
+  # mounted and would serve the deleted, empty one until it is restarted
+  echo "Putting the new pages in..."
+  mkdir -p dist
+  cp -R /tmp/dist/. dist/
+  (cd dist && find . -type f | while IFS= read -r f; do [[ -e "/tmp/dist/$f" ]] || rm -f "$f"; done)
+  find dist -mindepth 1 -type d -empty -delete
+  echo "Build complete"
 else
   echo "Starting Vue UI (dev) ..."
   cd /src/labyrinth

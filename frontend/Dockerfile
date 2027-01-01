@@ -1,5 +1,5 @@
 # Use Node 16 to match node-sass@6 and Vue CLI 4 era deps
-FROM node:16-bullseye
+FROM node:16-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CHOKIDAR_USEPOLLING=true
