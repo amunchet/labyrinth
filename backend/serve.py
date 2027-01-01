@@ -5466,12 +5466,16 @@ def create_edit_outage_source(inp=""):
             return "Choose a UniFi controller whose Protect cameras are watched", 407
         doc["controller"] = str(controller["_id"])
     else:
-        url = urllib.parse.urlsplit(str(given("url") or "").strip())
+        try:
+            url = urllib.parse.urlsplit(str(given("url") or "").strip())
+            usable = url.hostname and url.port != 0
+        except ValueError:  # an unclosed "[", or a port that is no number
+            url, usable = urllib.parse.urlsplit(""), False
         path = url.path.rstrip("/")
         if (
             url.scheme not in ("http", "https")
-            or not url.netloc
-            or "@" in url.netloc
+            or not usable
+            or re.search(r"[\s@]", url.netloc)
             or url.query
             or url.fragment
             or (path and kind == "opnsense")
