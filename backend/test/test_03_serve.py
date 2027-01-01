@@ -193,6 +193,26 @@ def test_create_edit_host(setup):
     assert c[1]["subnet"] == "192.168.10"
 
 
+@pytest.mark.parametrize(
+    "subnet", ["-sn", "--version", "10.0.0 -sn", "10.0.0\n", 5, {}]
+)
+def test_invalid_subnet_is_not_saved(setup, subnet):
+    """A subnet nmap could not take as a plain target is refused, changing nothing"""
+    host = {"ip": "10.0.0.5", "mac": "AA", "host": "before", "services": []}
+    assert unwrap(serve.create_edit_host)(dict(host))[1] == 200
+
+    assert unwrap(serve.create_edit_subnet)({"subnet": subnet})[1] == 407
+    if subnet:
+        # A blank one is filled in from the IP
+        changed = dict(host, host="after", subnet=subnet)
+        assert unwrap(serve.create_edit_host)(changed)[1] == 407
+    # The subnet derived from an IP is held to the same rule
+    assert unwrap(serve.create_edit_host)({"ip": "-sn", "mac": "BB"})[1] == 407
+
+    assert json.loads(unwrap(serve.list_subnets)()[0]) == ["10.0.0"]
+    assert [x["host"] for x in json.loads(unwrap(serve.list_hosts)()[0])] == ["before"]
+
+
 def test_list_hosts(setup):
     """Lists hosts"""
     test_create_edit_host(setup)

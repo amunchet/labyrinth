@@ -77,6 +77,55 @@ class TestPingFunction:
         # Should use -n for Windows
         mock_call.assert_called_once_with(["ping", "-n", "1", "-W", "1", "8.8.8.8"])
 
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "10.0.0.5",
+            "2001:db8::1",
+            "fe80::1%eth0",
+            "::ffff:10.0.0.5",
+            "nas",
+            "nas-01.site.example.com",
+            "nas.example.com.",
+            "_my_host_",
+            "m\u00fcnchen.example.com",
+            "a" * 253,
+        ],
+    )
+    @patch("subprocess.call", return_value=0)
+    def test_ping_accepts_any_address_or_name(self, mock_call, host):
+        """Anything that could be a monitored host is pinged as it is"""
+        assert alive.ping(host) is True
+        assert mock_call.call_args[0][0][-1] == host
+
+    @pytest.mark.parametrize(
+        "host",
+        ["", "-", "-nas", "10.0.0.5 nas", "nas\n", "\tnas", "nas\0", "a" * 256, None],
+    )
+    @patch("subprocess.call")
+    def test_ping_refuses_what_is_no_target(self, mock_call, host):
+        """Text that is neither an address nor a name never reaches ping"""
+        with pytest.raises(ValueError):
+            alive.ping(host)
+        mock_call.assert_not_called()
+
+    @patch("subprocess.call", return_value=0)
+    def test_unusable_address_fails_only_its_host(self, mock_call, capsys):
+        """A stored host that can't be pinged is down with the reason, and is logged"""
+        results = [
+            alive.check_host({"mac": "AA", "ip": ip}) for ip in ("-nas", "10.0.0.5")
+        ]
+        assert [x["up"] for x in results] == [False, True]
+        assert [x["error"] for x in results] == ["Invalid address", ""]
+        assert "'AA'" in capsys.readouterr().out
+        assert mock_call.call_count == 1
+
+    def test_unusable_port_fails_only_its_host(self):
+        """A digit int() can't read is an invalid port, not an error for the whole run"""
+        result = alive.check_host({"ip": "10.0.0.5", "check_alive_port": "8\u00b2"})
+        assert result["up"] is False
+        assert result["error"].startswith("Invalid check port")
+
 
 class TestCheckPort:
     """Tests for the check_port function."""
