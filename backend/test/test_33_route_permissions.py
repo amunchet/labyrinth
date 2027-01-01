@@ -55,6 +55,7 @@ READ = {
     "list_tags",
     "list_themes",
     "list_unifi_controllers",
+    "outage_status",
     "read_metric_counts",
     "read_metrics",
     "read_redis",
@@ -66,6 +67,7 @@ READ = {
 WRITE = {
     "alive_check",
     "bulk_insert",
+    "check_outages",
     "create_edit_custom_dashboard",
     "create_edit_host",
     "create_edit_link",

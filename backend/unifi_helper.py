@@ -20,7 +20,8 @@ Cron runs this module every minute (cron/unifi_refresh.sh):
       is cabled
     - UniFi devices and cameras not yet in Labyrinth become hosts (unless the
       controller's `add_devices` is off), and offline ones are alerted with
-      notification backoff (watcher.py)
+      notification backoff (watcher.py) - except the cameras of a controller
+      that Settings > Lines & cameras watches: outage_watch.py tells those
 
 serve.py reads the snapshots through link(), which ties them to hosts.
 """
@@ -616,18 +617,22 @@ def link(controllers, hosts, rc):
     return snapshots, by_host
 
 
-def problems(snapshots):
+def problems(snapshots, watched=()):
     """
     The alerts for watcher.report_problems(): controllers or Protect that do
     not answer, offline devices and offline cameras
         - One alert per outage: a device behind another offline device is
           counted in that one's alert rather than raising its own
+        - `watched` are the ids of controllers whose cameras outage_watch.py
+          tells people about.  Their camera and not-answering alerts are left
+          out, so that nothing is told twice; the UniFi page passes none
     Returns (alerts, held): held are the device and camera alerts of stale
     snapshots, which are left as they were, neither raised nor resolved
     """
     alerts, held = [], []
     for snapshot in snapshots:
-        if snapshot["error"]:
+        told = snapshot["_id"] in watched
+        if snapshot["error"] and not told:
             alerts.append(
                 {
                     "alert_name": "UniFi Controller Unreachable",
@@ -668,7 +673,7 @@ def problems(snapshots):
                 )
 
         protect = snapshot["protect"]
-        if not protect:
+        if not protect or told:
             continue
         if protect["error"] and not snapshot["error"]:
             alerts.append(
@@ -774,7 +779,8 @@ def main():
         snapshots, _ = link(controllers, hosts, rc)
         for line in add_hosts(db["labyrinth"]["hosts"], snapshots, hosts):
             print(line)
-        alerts, held = problems(snapshots)
+        sources = db["labyrinth"]["outage_sources"].find({"type": "unifi"})
+        alerts, held = problems(snapshots, {x["controller"] for x in sources})
         # Runs every minute, so a 5 minute hold rides out a skipped run
         watcher.report_problems(
             rc, "unifi", alerts, watcher.backoff_settings(db), hold=300, held=held

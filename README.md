@@ -52,6 +52,14 @@ So a long-running problem doesn't bury everything else, repeat notifications bac
 - The digest emails go out whenever any issue in them is new or due a reminder, and always list every current issue.
 - Alertmanager's `repeat_interval` is still the shortest gap between repeats, so keep it at or below *First reminder after*.
 
+## Lines and cameras
+**Settings -> Lines & cameras** tells people, within minutes, that an internet line or a camera is down: one message when it has been down for 5 minutes, one more when it is back, and no reminders. Messages go out as a short email of their own (to the hourly AI summary's recipients, unless others are entered) and through Alertmanager (Slack), whatever else is alerting. Three kinds of source are read every minute:
+- **OPNsense router**: its own line test. A line is down when the router says so or it has no address; one the router does not test is reported as *can't tell*, never as fine. IPv6 lines are left out unless ticked.
+- **UniFi Protect**: the cameras of a controller from the UniFi page, which then leaves alerting them, and that controller not answering, to this page.
+- **Kremlin**: a camera without a new picture for 10 minutes. When most cameras stop together it is one message, and its token's end is announced a week ahead.
+
+A source that does not answer is a message of its own ("I can't see the router"), and what it watches stays as last known. Everything found in one run is one email. Mail that can't be sent is retried every minute; an outage that ended meanwhile is then told as "was down from ... to ...". Give lines and cameras names of their own there, and untick the ones not in use. *Check now* asks every source and sends nothing. The page also explains how to make a read-only router key and a Kremlin token; both are only reused at the address they were entered for.
+
 ## Deploying to Proxmox guests
 **Deploy → Deploy to Proxmox Guests** runs an action inside any running VM or LXC without SSH access to the guests themselves: Ansible connects only to the Proxmox hypervisors, then reaches LXCs through `pct exec` and VMs through the QEMU guest agent (`qm guest exec`, so the agent must be installed and allow `guest-exec`). Actions are *install and configure Telegraf* (installs Telegraf from the fingerprint-verified InfluxData repo, pushes the guest's own saved config - the one for its matching Labyrinth host's IP - and schedules `telegraf --once` from cron, as the SSH deploy does), *apt update and upgrade*, or a custom shell script. Debian/Ubuntu guests only. The work lives in `backend/proxmox_deploy/` and the `/proxmox_deploy/` route.
 

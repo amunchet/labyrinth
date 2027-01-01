@@ -54,6 +54,7 @@ COLLECTIONS = [
     "dashboards",
     "locations",
     "unifi_controllers",
+    "outage_sources",
     "metrics-latest",
     "metrics",
 ]

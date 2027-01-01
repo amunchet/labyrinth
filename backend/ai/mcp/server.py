@@ -995,6 +995,57 @@ async def mcp_delete_unifi_controller(controller_id: str) -> str:
     return await _blocking(client.delete_unifi_controller, controller_id)
 
 
+# Lines & cameras
+
+
+@app.tool()
+async def mcp_get_outage_watch(check: bool = False) -> Dict[str, Any]:
+    """
+    Internet lines and cameras, as watched for outages every minute.  `items`:
+    each line and camera with its status (up, slow, down, untested = nobody can
+    tell whether it works, quiet = no new picture for a moment, waiting = just
+    added), since when, detail, watch (false = left alone) and told (people
+    were told of its outage).  `blind` items show the last thing known, because
+    their source does not answer; `sources` says which those are and why, and
+    when Kremlin's token ends.  Also the settings and email recipients, and
+    mail_failed_since while emails can't be sent.  check=true asks every source
+    now instead of showing the last minute's run; it sends nobody anything.
+    """
+    return await _blocking(client.get_outage_watch, check)
+
+
+@app.tool()
+async def mcp_save_outage_source(source_json: str) -> Dict[str, Any]:
+    """
+    Add or update (with "_id") a source of lines or cameras: {"name", "type",
+    "location"} plus, by type: "opnsense" {"url", "key", "secret"} (a router),
+    "unifi" {"controller": id of a UniFi controller with Protect}, "kremlin"
+    {"url" of its MCP server, "token"}; "verify_ssl" for the ones with a URL.
+    On an update, fields left out keep their values and a blank secret keeps
+    the saved one, unless the URL changes.  "items": [{"id", "name", "watch"}]
+    changes only the lines/cameras listed: a name of their own, and watch
+    false for one that is not in use.
+    """
+    return await _blocking(client.save_outage_source, json.loads(source_json))
+
+
+@app.tool()
+async def mcp_delete_outage_source(source_id: str) -> str:
+    """Delete a source; its lines or cameras are no longer watched."""
+    return await _blocking(client.delete_outage_source, source_id)
+
+
+@app.tool()
+async def mcp_save_outage_settings(settings_json: str) -> Dict[str, Any]:
+    """
+    Change how outages of lines and cameras are told.  JSON with any of
+    recipients (comma-separated emails; blank = whoever gets the hourly AI
+    summary), down_minutes (how long before an outage is told) and
+    picture_minutes (how long a Kremlin camera may send no new picture).
+    """
+    return await _blocking(client.save_outage_settings, json.loads(settings_json))
+
+
 # File writes
 
 

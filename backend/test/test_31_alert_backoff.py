@@ -304,7 +304,7 @@ def test_notify_grace_uses_the_slowest_route(monkeypatch, tmp_path):
         "      group_interval: 1h30m\n"
     )
     monkeypatch.setattr(watcher, "ALERTMANAGER_CONFIG", str(config))
-    assert watcher._notify_grace() == 2 * 5400 + 60
+    assert watcher._notify_times()[0] == 2 * 5400 + 60
 
 
 # Settings routes
@@ -408,3 +408,71 @@ def test_backoff_round_trip_through_alertmanager():
     watcher.report_problems(rc, "test-backoff", [], cfg, hold=600)
     assert silence_state(silence_id) == "expired"
     assert rc.get(watcher.BACKOFF_KEY.format("test-backoff")) == b"{}"
+
+
+# No reminders at all (cfg None: outage_watch.py), and one-off announcements
+
+
+def test_without_reminders_the_silence_is_renewed_until_recovery(clock, am):
+    """Told once however long it lasts; only the current silence may be left"""
+    rc = FakeRedis()
+    for hour in range(72):
+        clock(hour)
+        watcher.report_problems(rc, "outage-watch", [_alert()], None, hold=300)
+    silences = _silences(am)
+    assert len(silences) == 4  # at 0, 23, 46 and 69 hours
+    # The first leaves Alertmanager time to notify, the later ones follow on
+    assert silences[0]["startsAt"] == watcher._iso(START + 660)
+    assert silences[1]["startsAt"] == watcher._iso(START + 23 * 3600)
+    assert silences[1]["endsAt"] == watcher._iso(START + 47 * 3600)
+    assert len([1 for method, _, _ in am if method == "DELETE"]) == 3
+
+    am.clear()
+    clock(72)
+    watcher.report_problems(rc, "outage-watch", [], None, hold=300)
+    assert [method for method, _, _ in am] == ["DELETE", "POST"]
+
+
+def test_undelivered_alert_is_not_muted_until_it_got_out(clock, am):
+    rc = FakeRedis()
+    for minute in range(3):
+        clock(minute / 60)
+        watcher.report_problems(
+            rc, "outage-watch", [_alert()], None, 300, undelivered=[_alert()]
+        )
+    assert _silences(am) == []
+    watcher.report_problems(rc, "outage-watch", [_alert()], None, hold=300)
+    assert len(_silences(am)) == 1
+
+
+def test_failed_renewal_is_retried_and_keeps_the_old_silence(clock, am, monkeypatch):
+    rc = FakeRedis()
+    clock(0)
+    watcher.report_problems(rc, "outage-watch", [_alert()], None, hold=300)
+    with monkeypatch.context() as broken:
+        broken.setattr(watcher, "_silence", Mock(side_effect=ConnectionError))
+        clock(23)
+        with pytest.raises(ConnectionError):
+            watcher.report_problems(rc, "outage-watch", [_alert()], None, hold=300)
+    clock(23.1)
+    watcher.report_problems(rc, "outage-watch", [_alert()], None, hold=300)
+    assert len(_silences(am)) == 2
+
+
+def test_announcement_is_muted_before_it_would_say_resolved(clock, am):
+    clock(0)
+    watcher.announce(_alert())
+    (_, _, [post]), (_, _, silence) = am
+    assert silence["startsAt"] < post["endsAt"] < silence["endsAt"]
+    assert silence["startsAt"] == watcher._iso(START + 660)
+
+
+def test_alertmanager_memory_is_twice_the_shortest_repeat(monkeypatch, tmp_path):
+    config = tmp_path / "alertmanager.yml"
+    monkeypatch.setattr(watcher, "ALERTMANAGER_CONFIG", str(config))
+    assert not watcher.outlives_memory(8 * 3600)  # unset: 4h
+    assert watcher.outlives_memory(8 * 3600 + 1)
+    config.write_text(
+        "route:\n  repeat_interval: 3h\n  routes:\n    - repeat_interval: 1h\n"
+    )
+    assert watcher.outlives_memory(2 * 3600 + 1)

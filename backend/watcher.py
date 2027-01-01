@@ -46,6 +46,11 @@ LABELS = {
 # goes out on this run instead of waiting a whole extra hour
 DIGEST_EARLY_SECONDS = 300
 
+# Without reminders (cfg None) an alert is muted by silences this long, each
+# renewed an hour before it ends.  Not one endless silence: one orphaned by a
+# Redis loss would mute that problem's later outages for as long as it lasts
+QUIET_SECONDS = 24 * 3600
+
 
 def _iso(epoch):
     """RFC 3339 timestamp, as Alertmanager expects"""
@@ -128,17 +133,21 @@ def _schedule(state, cfg, now):
     state["next"] = now + state["gap"]
 
 
-def _notify_grace():
+def _notify_times():
     """
-    How long an alert stays unmuted when a notification is due, before the
-    silence holding back its next reminder starts
-        - Alertmanager sends only at group flushes, every group_interval, and
+    (grace, memory), in seconds, from the timings in alertmanager.yml
+        - grace: how long an alert stays unmuted when a notification is due,
+          before the silence holding back its next reminder starts.
+          Alertmanager sends only at group flushes, every group_interval, and
           repeats only once repeat_interval has fully passed since the last
           send. The first flush after a reminder falls due can be just short
           of that, so the window spans two flushes: twice the longest
           group_interval in alertmanager.yml (and at least the longest
           group_wait, for new groups), plus a minute
-        - Alertmanager's defaults (30s, 5m) apply where they are unset
+        - memory: how long Alertmanager remembers what it sent, twice the
+          repeat_interval. A muted problem that recovers after that gets no
+          "resolved" notification at all
+        - Alertmanager's defaults (30s, 5m, 4h) apply where they are unset
     """
     try:
         with open(ALERTMANAGER_CONFIG) as f:
@@ -146,15 +155,59 @@ def _notify_grace():
     except FileNotFoundError:
         config = None
     units = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+    def seconds(value):
+        parts = re.findall(r"(\d+)(ms|s|m|h|d|w)", str(value))
+        return sum(int(n) * units[u] for n, u in parts)
+
+    root = (config.get("route") or {}) if isinstance(config, dict) else {}
     longest = {"group_wait": 30, "group_interval": 300}
-    routes = [config.get("route") or {}] if isinstance(config, dict) else []
+    repeat = seconds(root.get("repeat_interval", "4h"))
+    routes = [root]
     while routes:
         route = routes.pop()
         routes.extend(route.get("routes") or [])
         for name in longest:
-            parts = re.findall(r"(\d+)(ms|s|m|h|d|w)", str(route.get(name, "")))
-            longest[name] = max(longest[name], sum(int(n) * units[u] for n, u in parts))
-    return max(longest["group_wait"], 2 * longest["group_interval"]) + 60
+            longest[name] = max(longest[name], seconds(route.get(name, "")))
+        if route.get("repeat_interval"):
+            repeat = min(repeat, seconds(route["repeat_interval"]))
+    grace = max(longest["group_wait"], 2 * longest["group_interval"]) + 60
+    return grace, 2 * repeat
+
+
+def _silence(alert, start, end, comment):
+    """Mutes an alert from `start` to `end`; returns the silence's id"""
+    silence = {
+        "matchers": [
+            {"name": name, "value": alert[k], "isRegex": False}
+            for name, k in LABELS.items()
+        ],
+        "startsAt": _iso(start),
+        "endsAt": _iso(end),
+        "createdBy": "Labyrinth",
+        "comment": comment,
+    }
+    res = _alertmanager("POST", "/silences", data=json.dumps(silence))
+    res.raise_for_status()
+    return res.json()["silenceID"]
+
+
+def outlives_memory(seconds):
+    """Whether Alertmanager may have forgotten a problem it announced `seconds` ago"""
+    return seconds > _notify_times()[1]
+
+
+def announce(alert):
+    """
+    Sends a one-off notification: an alert that fires once and never says it
+    was resolved, being muted by then. For news that is not a problem
+    starting or ending as Alertmanager sees it
+    """
+    now = time.time()
+    grace = _notify_times()[0]
+    ends = now + 2 * grace
+    send_alert(starts_at=now, ends_at=ends, **alert).raise_for_status()
+    _silence(alert, now + grace, ends + grace, "One-off message, already sent")
 
 
 def _unmute(state, now):
@@ -170,7 +223,7 @@ def _unmute(state, now):
     state["silence"] = None
 
 
-def report_problems(rc, source, alerts, cfg, hold, held=()):
+def report_problems(rc, source, alerts, cfg, hold, held=(), undelivered=()):
     """
     Reports one check's failing problems to Alertmanager with notification backoff
         - `alerts` is every problem the check (`source`) sees failing right
@@ -178,6 +231,10 @@ def report_problems(rc, source, alerts, cfg, hold, held=()):
         - `held` are failing problems the check is holding back for now (the
           watcher's flapping guard): already reported ones stay reported, the
           rest are ignored, so missed runs don't resolve and re-announce them
+        - `cfg` None sends no reminders at all. `undelivered` are then those of
+          `alerts` that may not have got out yet (the internet line is down):
+          they are not muted until a later run leaves them out, so
+          Alertmanager keeps trying to deliver them
         - Each is posted firing until `hold` seconds from now, so it stays
           firing while the check keeps running
         - New problems notify at once; reminders are muted with a silence
@@ -195,7 +252,8 @@ def report_problems(rc, source, alerts, cfg, hold, held=()):
         **{alert_key(a): a for a in held if alert_key(a) in previous},
         **{alert_key(a): a for a in alerts},
     }
-    grace = _notify_grace()
+    undelivered = {alert_key(a) for a in undelivered}
+    grace = _notify_times()[0]
     current = {}
 
     try:
@@ -205,7 +263,21 @@ def report_problems(rc, source, alerts, cfg, hold, held=()):
             state.setdefault("since", now)
             send_alert(starts_at=state["since"], ends_at=now + hold, **alert)
 
-            if not cfg["enabled"]:
+            if cfg is None:
+                old = state.get("silence")
+                if key not in undelivered and (not old or now >= state["next"] - 3600):
+                    ends = now + QUIET_SECONDS
+                    state["silence"] = _silence(
+                        alert,
+                        now if old else now + grace,
+                        ends,
+                        "Already announced; muted until it recovers",
+                    )
+                    state["next"] = ends
+                    if old:
+                        # Left to run, it would also mute a recovery
+                        _alertmanager("DELETE", "/silence/{}".format(old))
+            elif not cfg["enabled"]:
                 _unmute(state, now)
                 for name in ("sent", "next", "gap"):
                     state.pop(name, None)
@@ -213,24 +285,17 @@ def report_problems(rc, source, alerts, cfg, hold, held=()):
                 _schedule(state, cfg, now)
                 state["silence"] = None
                 if state["next"] > now + grace:
-                    silence = {
-                        "matchers": [
-                            {"name": name, "value": alert[k], "isRegex": False}
-                            for name, k in LABELS.items()
-                        ],
-                        "startsAt": _iso(now + grace),
-                        "endsAt": _iso(state["next"]),
-                        "createdBy": "Labyrinth",
-                        "comment": "Notification backoff: {} sent, next reminder {}".format(
+                    state["silence"] = _silence(
+                        alert,
+                        now + grace,
+                        state["next"],
+                        "Notification backoff: {} sent, next reminder {}".format(
                             state["sent"],
                             time.strftime(
                                 "%Y-%m-%d %H:%M", time.localtime(state["next"])
                             ),
                         ),
-                    }
-                    res = _alertmanager("POST", "/silences", data=json.dumps(silence))
-                    res.raise_for_status()
-                    state["silence"] = res.json()["silenceID"]
+                    )
 
         for key in list(previous):
             state = previous.pop(key)

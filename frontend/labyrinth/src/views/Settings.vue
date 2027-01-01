@@ -22,6 +22,11 @@
             <Notifications />
           </div>
         </b-tab>
+        <b-tab title="Lines &amp; cameras" lazy>
+          <div class="main">
+            <LinesCameras />
+          </div>
+        </b-tab>
         <b-tab title="AI Alerts" lazy>
           <div class="main">
             <AiAlerts />
@@ -42,6 +47,7 @@ import Telegraf from "@/views/Settings/Telegraf";
 import Monitoring from "@/views/Settings/Monitoring";
 import Maintenance from "@/views/Settings/Maintenance";
 import Notifications from "@/views/Settings/Notifications";
+import LinesCameras from "@/views/Settings/LinesCameras";
 import AiAlerts from "@/views/Settings/AiAlerts";
 export default {
   name: "Settings",
@@ -56,6 +62,7 @@ export default {
     Monitoring,
     Maintenance,
     Notifications,
+    LinesCameras,
     AiAlerts,
   },
 };
